@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"net"
 	"net/http"
+	"time"
 )
 
 // probe is the one pinned-IPv6 fetch in the package. Every check that dials
@@ -60,6 +61,9 @@ func (p probe) transport(ip net.IP, domain string, o probeOptions) *http.Transpo
 			return p.dialer.DialContext(ctx, o.network(), addr)
 		},
 		DisableKeepAlives: true,
+		// net/http runs the handshake on a context detached from the
+		// request, so the request's deadline does not end it.
+		TLSHandshakeTimeout: 10 * time.Second,
 	}
 	if o.TLS {
 		t.TLSClientConfig = &tls.Config{

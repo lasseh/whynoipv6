@@ -603,3 +603,11 @@ func TestResponseParityDefersOnATimeout(t *testing.T) {
 		}
 	})
 }
+
+// TestProbeBoundsTheHandshake: net/http detaches the handshake from the
+// request's context, so without this field nothing ends a stalled one.
+func TestProbeBoundsTheHandshake(t *testing.T) {
+	if tr := (probe{port: "443"}).transport(net.IPv6loopback, "example.com", probeOptions{TLS: true}); tr.TLSHandshakeTimeout <= 0 {
+		t.Error("the probe transport has no TLSHandshakeTimeout")
+	}
+}
