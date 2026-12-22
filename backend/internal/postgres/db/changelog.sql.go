@@ -30,18 +30,11 @@ func (q *Queries) CampaignHasMember(ctx context.Context, arg CampaignHasMemberPa
 }
 
 const ChangelogAnyCampaign = `-- name: ChangelogAnyCampaign :many
-SELECT sub.ts, d.host, sub.field, sub.old_value, sub.new_value
-FROM (SELECT DISTINCT domain_id FROM campaign_domain) m
-CROSS JOIN LATERAL (
-  SELECT cl.ts, cl.domain_id, cl.field, cl.old_value, cl.new_value
-  FROM changelog cl
-  WHERE cl.domain_id = m.domain_id
-    AND cl.ts >= now() - INTERVAL '90 days'
-  ORDER BY cl.ts DESC, cl.field DESC
-  LIMIT 50
-) sub
-JOIN domain d ON d.id = sub.domain_id
-ORDER BY sub.ts DESC, sub.domain_id DESC, sub.field DESC
+SELECT cl.ts, d.host, cl.field, cl.old_value, cl.new_value
+FROM changelog cl JOIN domain d ON d.id = cl.domain_id
+WHERE cl.ts >= now() - INTERVAL '90 days'
+  AND EXISTS (SELECT 1 FROM campaign_domain cd WHERE cd.domain_id = cl.domain_id)
+ORDER BY cl.ts DESC, cl.domain_id DESC, cl.field DESC
 LIMIT 50
 `
 
@@ -54,9 +47,10 @@ type ChangelogAnyCampaignRow struct {
 }
 
 // The ?scope=campaign global feed (07 §4.8): transitions of domains in ANY
-// campaign. Driven from the bounded campaign_domain set via a lateral read
-// of the (domain_id, ts, field) PK — never a sparse probe of the global ts
-// index. Same latest-50 recent-window cap as the other scoped feeds.
+// campaign. Walks the global ts index and stops at 50 members. The set is
+// about 1% of all domains, so that is a few thousand rows; reading each
+// member's own history instead decompressed every member's old chunks.
+// Same latest-50 recent-window cap as the other scoped feeds.
 func (q *Queries) ChangelogAnyCampaign(ctx context.Context) ([]ChangelogAnyCampaignRow, error) {
 	rows, err := q.db.Query(ctx, ChangelogAnyCampaign)
 	if err != nil {
@@ -153,6 +147,9 @@ type ChangelogByCountryRow struct {
 // sqlc. The 90-day ts floor makes the window real: without it a sparse
 // scope walks past the 60d columnstore boundary (no btree there) and can
 // decompress the whole forever-retained table.
+//
+// Run it through postgres.ChangelogByCountry, not the generated method: the
+// right plan depends on the country, and a cached one walks the whole window.
 func (q *Queries) ChangelogByCountry(ctx context.Context, countryID int32) ([]ChangelogByCountryRow, error) {
 	rows, err := q.db.Query(ctx, ChangelogByCountry, countryID)
 	if err != nil {

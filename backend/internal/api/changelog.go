@@ -187,7 +187,7 @@ func (s *Server) listCountryChangelog(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, err)
 		return
 	}
-	rows, err := s.q.ChangelogByCountry(r.Context(), id)
+	rows, err := postgres.ChangelogByCountry(r.Context(), s.pool, id)
 	if err != nil {
 		InternalError(w, r, err)
 		return

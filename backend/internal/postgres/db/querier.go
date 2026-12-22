@@ -51,9 +51,10 @@ type Querier interface {
 	CampaignUUIDBySourceFile(ctx context.Context, sourceFile *string) (pgtype.UUID, error)
 	CampaignUpdateFromFile(ctx context.Context, arg CampaignUpdateFromFileParams) (int32, error)
 	// The ?scope=campaign global feed (07 §4.8): transitions of domains in ANY
-	// campaign. Driven from the bounded campaign_domain set via a lateral read
-	// of the (domain_id, ts, field) PK — never a sparse probe of the global ts
-	// index. Same latest-50 recent-window cap as the other scoped feeds.
+	// campaign. Walks the global ts index and stops at 50 members. The set is
+	// about 1% of all domains, so that is a few thousand rows; reading each
+	// member's own history instead decompressed every member's old chunks.
+	// Same latest-50 recent-window cap as the other scoped feeds.
 	ChangelogAnyCampaign(ctx context.Context) ([]ChangelogAnyCampaignRow, error)
 	ChangelogByCampaign(ctx context.Context, campaignID int32) ([]ChangelogByCampaignRow, error)
 	// db/query/changelog.sql — changelog read surface (07-api.md §4.8).
@@ -64,6 +65,9 @@ type Querier interface {
 	// sqlc. The 90-day ts floor makes the window real: without it a sparse
 	// scope walks past the 60d columnstore boundary (no btree there) and can
 	// decompress the whole forever-retained table.
+	//
+	// Run it through postgres.ChangelogByCountry, not the generated method: the
+	// right plan depends on the country, and a cached one walks the whole window.
 	ChangelogByCountry(ctx context.Context, countryID int32) ([]ChangelogByCountryRow, error)
 	ChangelogMaxTS(ctx context.Context) (pgtype.Timestamptz, error)
 	// The §4.9 confirmed-trajectory replay: the full transition history of one

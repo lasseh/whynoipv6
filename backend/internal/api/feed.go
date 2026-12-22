@@ -266,7 +266,7 @@ func (s *Server) countryFeedScope(w http.ResponseWriter, r *http.Request) (*feed
 		InternalError(w, r, err)
 		return nil, false
 	}
-	rows, err := s.q.ChangelogByCountry(r.Context(), id)
+	rows, err := postgres.ChangelogByCountry(r.Context(), s.pool, id)
 	if err != nil {
 		InternalError(w, r, err)
 		return nil, false

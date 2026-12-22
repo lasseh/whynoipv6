@@ -6,7 +6,10 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	db "github.com/lasseh/whynoipv6/internal/postgres/db"
 )
 
 // ChangelogFilter is the validated /changelog read filter (07 §4.8):
@@ -32,6 +35,18 @@ type ChangelogRow struct {
 	OldValue string    `db:"old_value"`
 	NewValue string    `db:"new_value"`
 	DomainID int64     `db:"domain_id"`
+}
+
+// ChangelogByCountry runs the generated query of that name as an unnamed
+// statement, so Postgres plans it for this country. pgx's default named
+// statement ends up on one plan for every country: the ts-index walk that
+// suits a large one and reads the whole 90-day window for a small one.
+func ChangelogByCountry(ctx context.Context, pool *pgxpool.Pool, countryID int32) ([]db.ChangelogByCountryRow, error) {
+	rows, err := pool.Query(ctx, db.ChangelogByCountry, pgx.QueryExecModeDescribeExec, countryID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[db.ChangelogByCountryRow])
 }
 
 // ListChangelog runs one keyset window over the global or per-domain feed:

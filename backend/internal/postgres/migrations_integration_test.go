@@ -163,8 +163,8 @@ func TestMigrateDownUp(t *testing.T) {
 		t.Fatalf("migrate up after down: %v", err)
 	}
 	v, dirty, err := mig.Version()
-	if err != nil || dirty || v != 11 {
-		t.Errorf("version after down/up = %d dirty=%t err=%v, want 11 clean", v, dirty, err)
+	if err != nil || dirty || v != 12 {
+		t.Errorf("version after down/up = %d dirty=%t err=%v, want 12 clean", v, dirty, err)
 	}
 }
 

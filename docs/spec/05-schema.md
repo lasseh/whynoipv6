@@ -339,6 +339,9 @@ CREATE INDEX idx_domain_partial ON domain (rank)
 CREATE INDEX idx_domain_parent  ON domain (parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX idx_domain_country ON domain (country_id, classification, rank)
   WHERE rank IS NOT NULL AND NOT disabled;
+-- 000012: every domain of a country, unranked and disabled included — the
+-- country changelog's scope, which the partial index above cannot serve.
+CREATE INDEX idx_domain_country_all ON domain (country_id);
 CREATE INDEX idx_domain_asn     ON domain (asn_id, classification, rank)
   WHERE rank IS NOT NULL AND NOT disabled;
 -- Same shape as idx_domain_country: an ASN-scoped rank-keyset page
