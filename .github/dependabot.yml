@@ -1,13 +1,31 @@
 version: 2
+# One PR per ecosystem: the audit gates fail until every advisory is fixed, so
+# single-dependency PRs block each other. Majors still get their own PR.
 updates:
   - package-ecosystem: gomod
     directory: /backend
     schedule:
       interval: weekly
+    groups:
+      go:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+      go-security:
+        applies-to: security-updates
+        patterns: ['*']
   - package-ecosystem: npm
     directory: /frontend
     schedule:
       interval: weekly
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+      npm-security:
+        applies-to: security-updates
+        patterns: ['*']
     # TS 7.0 ships no JS API, which vue-tsc, typescript-eslint and
     # openapi-typescript all need. 7.1 still opens a PR.
     ignore:
@@ -18,3 +36,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+      actions-security:
+        applies-to: security-updates
+        patterns: ['*']
