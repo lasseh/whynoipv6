@@ -24,7 +24,7 @@ const latest = posts[0]
             class="text-sm font-medium text-gray-200 truncate group-hover:text-white transition duration-150 ease-in-out"
             >{{ latest.title }}</span
           >
-          <span class="hidden sm:block text-xs text-gray-500 ml-auto shrink-0">
+          <span class="hidden sm:block text-xs text-gray-400 ml-auto shrink-0">
             {{ formatDate(latest.date) }} &rarr;
           </span>
         </router-link>
