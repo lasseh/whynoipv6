@@ -41,7 +41,7 @@ var ErrInvalidHost = errors.New("invalid host") // all failures wrap this
 Algorithm (in order):
 
 1. `s := strings.TrimSpace(raw)`; strip **exactly one** trailing `.` if present (`"dnb.no."` → `"dnb.no"`; `"dnb.no.."` keeps one dot and fails step 4 on the empty label).
-2. Reject (`ErrInvalidHost`) if `s == ""` or contains any of `/ \ : @ ? # [ ]` or whitespace — callers must pass bare hostnames, never URLs.
+2. Reject (`ErrInvalidHost`) if `s == ""` or contains any of `/ \ : @ ? # [ ]` or whitespace — callers must pass bare hostnames, never URLs. Also reject more than 1024 octets here, before step 4 (2026-12-22); the 253-octet limit applies to the punycode form in step 5.
 3. `s = strings.ToLower(s)`.
 4. `ascii, err := idna.Lookup.ToASCII(s)` (`golang.org/x/net/idna`, IDNA2008 lookup profile with UTS46 mapping). This converts Unicode → punycode and enforces strict LDH: rejects `_` (kills `_wildcard_.ph`), empty labels, disallowed characters, and bad hyphen placement. Any error → `ErrInvalidHost`.
 5. Explicit post-checks (do not rely on profile internals): total length ≤253 octets; ≥2 labels; each label 1–63 octets; `net.ParseIP(ascii) == nil` (rejects IPv4 literals; bracketed IPv6 already died in step 2).

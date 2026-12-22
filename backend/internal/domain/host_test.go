@@ -83,6 +83,29 @@ func TestCanonicalize(t *testing.T) {
 	}
 }
 
+// TestCanonicalizeInputBound: the bound is on raw octets, so it must sit above
+// the longest valid Unicode spelling, and an over-long name must be rejected
+// before the IDNA encoder sees it.
+func TestCanonicalizeInputBound(t *testing.T) {
+	label := strings.Repeat("あ", 50)
+	valid := strings.Join([]string{label, label, label}, ".") + ".no" // 455 octets raw
+	got, err := Canonicalize(valid)
+	if err != nil {
+		t.Fatalf("valid %d-octet input rejected: %v", len(valid), err)
+	}
+	if len(got) > 253 {
+		t.Errorf("canonical form is %d octets", len(got))
+	}
+
+	var long strings.Builder
+	for r := rune(0x4e00); long.Len() <= maxHostInput; r++ {
+		long.WriteRune(r)
+	}
+	if _, err := Canonicalize(long.String() + ".no"); !errors.Is(err, ErrInvalidHost) {
+		t.Errorf("over-long input: err = %v, want ErrInvalidHost", err)
+	}
+}
+
 func TestTLD(t *testing.T) {
 	cases := []struct{ name, host, want string }{
 		{"cctld", "dnb.no", "no"},

@@ -15,6 +15,10 @@ import (
 // ErrInvalidHost is wrapped by every Canonicalize failure.
 var ErrInvalidHost = errors.New("invalid host")
 
+// maxHostInput bounds the raw input in octets. A valid 253-octet punycode
+// name decodes to well under this, so nothing valid is rejected.
+const maxHostInput = 1024
+
 // Canonicalize returns the canonical form of a hostname:
 // lowercase punycode FQDN, no trailing dot. It is the ONLY
 // path by which a hostname may reach a DB write or DB lookup.
@@ -23,6 +27,9 @@ func Canonicalize(raw string) (string, error) {
 	// Step 1: trim, strip exactly one trailing dot.
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSuffix(s, ".")
+	if len(s) > maxHostInput {
+		return "", fmt.Errorf("%w: longer than %d octets", ErrInvalidHost, maxHostInput)
+	}
 
 	// Step 2: reject URLs/ports/paths/addresses-in-brackets and whitespace —
 	// callers must pass bare hostnames.
