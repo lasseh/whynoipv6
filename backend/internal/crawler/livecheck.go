@@ -141,11 +141,17 @@ func (lc *LiveChecker) process(ctx context.Context, id int64, host string) {
 
 	runCtx, cancel := context.WithTimeout(ctx, lc.Cfg.JobBudget)
 	sr := lc.Runner.Run(runCtx, host, kind)
-	budgetBlown := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	runErr := runCtx.Err()
 	cancel()
-	if budgetBlown {
+	switch {
+	case errors.Is(runErr, context.DeadlineExceeded):
 		// §5.1.5 step 4: a timed-out run fails — never a partial `done`.
 		lc.fail(ctx, id, "timed out")
+		return
+	case runErr != nil:
+		// The drain was aborted mid-scan, so the result is partial too. The
+		// row stays `processing` and is claimed again after ReclaimAfter.
+		slog.Warn("live check interrupted by shutdown", "id", id, "domain", host)
 		return
 	}
 

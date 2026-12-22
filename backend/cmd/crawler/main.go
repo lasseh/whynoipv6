@@ -256,27 +256,7 @@ func run() error {
 	claimCtx, stopClaim := signal.NotifyContext(rootCtx, os.Interrupt, syscall.SIGTERM)
 	defer stopClaim()
 
-	// A second signal aborts the drain rather than being swallowed. The old
-	// code read its buffered channel once and left signal.Notify
-	// registered, so a second SIGTERM went nowhere and Ctrl-C twice bought
-	// nothing (review issue 38). Cancelling rootCtx here still runs the
-	// final checkpoint on its own context, so the is_final row is attempted
-	// either way.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
-	go func() {
-		<-claimCtx.Done()
-		slog.Info("shutdown: draining in-flight scans", "drain_budget", drainBudget.String())
-		drainTimer := time.AfterFunc(drainBudget, rootCancel)
-		select {
-		case <-sigCh:
-			drainTimer.Stop()
-			slog.Warn("second signal: aborting drain")
-			rootCancel()
-		case <-rootCtx.Done():
-		}
-	}()
+	go boundDrain(claimCtx, rootCtx, rootCancel)
 
 	// The auxiliary loops stop with claimCtx and are joined before the final
 	// checkpoint so the process never exits mid-operation; in-flight
@@ -382,6 +362,31 @@ func (a *preflightAlerter) recovered() bool {
 	}
 	a.failing = false
 	return true
+}
+
+// boundDrain waits for the first signal (claimCtx), then cancels rootCtx when
+// drainBudget runs out or a second signal arrives. Cancelling rootCtx still
+// runs the final checkpoint on its own context, so the is_final row is
+// attempted either way.
+//
+// The second-signal channel is registered only after the first signal:
+// os/signal delivers to every registered channel, so an earlier registration
+// already holds the first one and aborts the drain at once.
+func boundDrain(claimCtx, rootCtx context.Context, rootCancel context.CancelFunc) {
+	<-claimCtx.Done()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	slog.Info("shutdown: draining in-flight scans", "drain_budget", drainBudget.String())
+	drainTimer := time.AfterFunc(drainBudget, rootCancel)
+	defer drainTimer.Stop()
+	select {
+	case <-sigCh:
+		slog.Warn("second signal: aborting drain")
+		rootCancel()
+	case <-rootCtx.Done():
+	}
 }
 
 // geoipReloadLoop stats the mmdb files hourly and swaps readers on change

@@ -5,7 +5,10 @@ package crawler
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/lasseh/whynoipv6/internal/checker"
+	"github.com/lasseh/whynoipv6/internal/domain"
 	"github.com/lasseh/whynoipv6/internal/geoip"
 	db "github.com/lasseh/whynoipv6/internal/postgres/db"
 	"github.com/lasseh/whynoipv6/internal/postgres/pgtest"
@@ -116,5 +119,52 @@ func TestLiveCheckEnsureDomain(t *testing.T) {
 	unwired := &LiveChecker{Pool: pool, Q: q}
 	if _, err := unwired.ensureDomain(ctx, "another.no"); err == nil {
 		t.Error("a nil country map was accepted")
+	}
+}
+
+// scannerFunc adapts a function to Scanner.
+type scannerFunc func(ctx context.Context, host string, kind domain.Kind) checker.ScanResult
+
+func (f scannerFunc) Run(ctx context.Context, host string, kind domain.Kind) checker.ScanResult {
+	return f(ctx, host, kind)
+}
+
+// TestLiveCheckInterrupted: a scan cancelled by an aborted drain has a partial
+// result, so the job stays claimable instead of being stored as done.
+func TestLiveCheckInterrupted(t *testing.T) {
+	pool := pgtest.NewDB(t)
+	ctx := context.Background()
+	q := db.New(pool)
+	countries, err := geoip.LoadCountryMap(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := pool.QueryRow(ctx, `INSERT INTO check_job (host, requester_ip, status, claimed_at)
+		VALUES ('example.no', '2001:db8::1', 'processing', now()) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	work, abort := context.WithCancel(ctx)
+	defer abort()
+	lc := &LiveChecker{
+		Pool: pool, Q: q, Countries: countries,
+		Cfg:       LiveCheckConfig{JobBudget: time.Minute},
+		Preflight: &checker.Preflight{},
+		Runner: scannerFunc(func(context.Context, string, domain.Kind) checker.ScanResult {
+			abort()
+			return checker.ScanResult{}
+		}),
+	}
+	lc.process(work, id, "example.no")
+
+	var status string
+	var hasResult bool
+	if err := pool.QueryRow(ctx, "SELECT status::text, result IS NOT NULL FROM check_job WHERE id = $1", id).
+		Scan(&status, &hasResult); err != nil {
+		t.Fatal(err)
+	}
+	if status != "processing" || hasResult {
+		t.Errorf("status = %s, has result = %t; want processing without a result", status, hasResult)
 	}
 }

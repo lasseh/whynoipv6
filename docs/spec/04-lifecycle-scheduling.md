@@ -544,6 +544,8 @@ _**The numbers.** 80s drain + a 10s final checkpoint (step 3) + the Taillight sh
 
 _**The second signal.** The old handler read a buffered channel once and left `signal.Notify` registered, so a second SIGTERM landed in an already-drained channel and did nothing: an operator pressing Ctrl-C twice waited out the full drain. `claimCtx` now comes from `signal.NotifyContext`, and a separate registration watches for a **second** signal — which cancels the root context immediately and logs `second signal: aborting drain`. The final checkpoint runs on its own context either way, so `is_final` is still attempted on the aborted path._
 
+_Erratum 2026-12-22: that second registration was made at startup, and `os/signal` delivers to every registered channel, so it already held the **first** signal and every restart aborted the drain. It is now made after the first signal arrives; `TestBoundDrain` pins both signals. A live check cancelled by an aborted drain is no longer stored as `done` with a partial result: the job stays `processing` and is claimed again after `live_check.reclaim_after`._
+
 The API binary's shutdown (HTTP server drain) is specified in 07-api.md; v6ctl commands are synchronous and need only context cancellation.
 
 ## 15. Operational metrics — `crawler_metrics` — and heartbeats

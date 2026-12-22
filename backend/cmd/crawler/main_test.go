@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os/signal"
+	"syscall"
 	"testing"
 	"time"
 
@@ -74,6 +76,41 @@ func TestStopBudgetFitsSystemd(t *testing.T) {
 		t.Errorf("drain %s + final checkpoint %s = %s, which does not fit stopBudget %s "+
 			"with room for the log flush", drainBudget, finalCheckpointBudget, spent, stopBudget)
 	}
+}
+
+// TestBoundDrain: one SIGTERM lets in-flight scans drain, a second one
+// aborts them (04 §14).
+func TestBoundDrain(t *testing.T) {
+	rootCtx, rootCancel := context.WithCancel(t.Context())
+	defer rootCancel()
+	claimCtx, stopClaim := signal.NotifyContext(rootCtx, syscall.SIGTERM)
+	defer stopClaim()
+	go boundDrain(claimCtx, rootCtx, rootCancel)
+
+	sigterm := func() {
+		if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sigterm()
+	<-claimCtx.Done()
+	select {
+	case <-rootCtx.Done():
+		t.Fatal("the first signal aborted the drain")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Resent until it lands: nothing tells the test when boundDrain has
+	// registered its channel.
+	for range 50 {
+		sigterm()
+		select {
+		case <-rootCtx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	t.Fatal("a second signal did not abort the drain")
 }
 
 // TestValidatePoolSize (review issue 41): pool sizing is DSN-only, so the
