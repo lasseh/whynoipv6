@@ -21,6 +21,9 @@ const (
 	// at most two same-host hops.
 	discoveryMaxRedirects = 2
 	resourceMaxHosts      = 50
+	// resourceMaxHostLen is domain.Canonicalize's input bound: a longer
+	// name can never become a resource_host row.
+	resourceMaxHostLen = 1024
 )
 
 // ResourceDiscovery finds which external hosts the page references.
@@ -218,7 +221,7 @@ func (c *ResourceDiscovery) resolveHop(ctx context.Context, host string) (net.IP
 func extractExternalHosts(body []byte, pageURL *url.URL, domain string) []string {
 	tokenizer := html.NewTokenizer(strings.NewReader(string(body)))
 
-	baseURL := pageURL
+	baseURL := originOf(pageURL)
 	set := newHostSet()
 
 	for {
@@ -239,8 +242,8 @@ func extractExternalHosts(body []byte, pageURL *url.URL, domain string) []string
 		switch tag {
 		case "base":
 			if href := tagAttrs(tokenizer)["href"]; href != "" {
-				if parsed, err := url.Parse(href); err == nil && parsed.IsAbs() {
-					baseURL = parsed
+				if parsed, err := url.Parse(href); err == nil && parsed.IsAbs() && len(parsed.Host) <= resourceMaxHostLen {
+					baseURL = originOf(parsed)
 				}
 			}
 		case "script", "img", "iframe", "source", "video", "audio", "object", "embed":
@@ -259,6 +262,12 @@ func extractExternalHosts(body []byte, pageURL *url.URL, domain string) []string
 	}
 
 	return set.hosts
+}
+
+// originOf keeps the parts of a base URL that decide a resolved reference's
+// scheme and host, the only two hostSet reads.
+func originOf(u *url.URL) *url.URL {
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}
 }
 
 // addHost resolves a URL reference against the base, extracts the hostname,
@@ -305,7 +314,7 @@ func (h *hostSet) add(raw string, base *url.URL, domain string) {
 		return
 	}
 	host := strings.ToLower(resolved.Hostname())
-	if host == "" {
+	if host == "" || len(host) > resourceMaxHostLen {
 		return
 	}
 

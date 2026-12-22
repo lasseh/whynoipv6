@@ -2,7 +2,10 @@ package checker
 
 import (
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestAddHostSchemes pins the scheme allowlist in hostSet.add. Only http and
@@ -54,5 +57,48 @@ func TestAddHostSchemes(t *testing.T) {
 				t.Fatalf("add(%q) = %v, want [%s]", tc.raw, hosts, tc.want)
 			}
 		})
+	}
+}
+
+// TestExtractHostsLongBase: only the base's scheme and host take part in
+// resolving references, from <base> and from the page's own URL alike.
+func TestExtractHostsLongBase(t *testing.T) {
+	longPath := strings.Repeat("a/", 100_000)
+	page := `<img src="https://cdn.example.net/a.png"><img srcset="` + strings.Repeat("x,", 100_000) + `">`
+
+	for name, tc := range map[string]struct{ pageURL, body string }{
+		"base_tag": {"https://example.com/", `<base href="https://assets.example.org/` + longPath + `">` + page},
+		"page_url": {"https://example.com/" + longPath, page},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pageURL, err := url.Parse(tc.pageURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan []string, 1)
+			go func() { done <- extractExternalHosts([]byte(tc.body), pageURL, "example.com") }()
+			select {
+			case hosts := <-done:
+				if !slices.Contains(hosts, "cdn.example.net") {
+					t.Errorf("hosts = %v, want cdn.example.net among them", hosts)
+				}
+				if name == "base_tag" && !slices.Contains(hosts, "assets.example.org") {
+					t.Errorf("hosts = %v, want the base host among them", hosts)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("extraction did not finish in 10s")
+			}
+		})
+	}
+}
+
+// TestExtractHostsSkipsOverlongHost: a name too long to canonicalize is never
+// stored.
+func TestExtractHostsSkipsOverlongHost(t *testing.T) {
+	pageURL, _ := url.Parse("https://example.com/")
+	page := `<img src="https://` + strings.Repeat("a", resourceMaxHostLen) + `.example.net/x.png">` +
+		`<img src="https://cdn.example.net/a.png">`
+	if hosts := extractExternalHosts([]byte(page), pageURL, "example.com"); !slices.Equal(hosts, []string{"cdn.example.net"}) {
+		t.Errorf("got %d hosts, want only cdn.example.net", len(hosts))
 	}
 }
