@@ -25,8 +25,7 @@ const next = formatWindow(nextWindow(now))
               Over IPv6 it runs exactly as it always does.
               <template v-if="open">The window is open right now.</template>
               <template v-else
-                >Next window: <span class="font-mono text-gray-200">{{ next }}</span
-                >.</template
+                >Next window: <span class="font-mono text-gray-200">{{ next }}</span>.</template
               >
             </p>
           </div>
