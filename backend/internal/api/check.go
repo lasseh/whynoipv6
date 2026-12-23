@@ -256,9 +256,9 @@ func (s *Server) getCheck(w http.ResponseWriter, r *http.Request) {
 // getLatestCheck is GET /check/latest?host= — the read side of the
 // shareable /check/{domain} links (§5.1.7): the freshest stored result for a
 // host within live_check.link_ttl, from either source the POST dedupe uses —
-// the latest crawl of a tracked domain, or the newest done job. Read-only,
-// never rate-limited; a miss is 404 and the client decides whether to
-// enqueue a fresh check.
+// the latest crawl of a tracked domain, or the newest done job if it is
+// newer than that crawl. Read-only, never rate-limited; a miss is 404 and
+// the client decides whether to enqueue a fresh check.
 func (s *Server) getLatestCheck(w http.ResponseWriter, r *http.Request) {
 	host, err := domain.Canonicalize(r.URL.Query().Get("host"))
 	if err != nil {
@@ -266,15 +266,22 @@ func (s *Server) getLatestCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Source 1 — tracked domain with a crawl inside the TTL (daily cadence
-	// means every active tracked domain hits this branch).
+	job, jobErr := s.checks.JobDedupe(r.Context(), host, s.opts.LinkTTL)
+	if jobErr != nil && !errors.Is(jobErr, pgx.ErrNoRows) {
+		InternalError(w, r, jobErr)
+		return
+	}
+
+	// Source 1 — tracked domain with a crawl inside the TTL, unless a live
+	// check finished after it: the link must show the result it was made from.
 	confirmedRow, confErr := s.checks.Confirmed(r.Context(), host)
 	if confErr != nil && !errors.Is(confErr, pgx.ErrNoRows) {
 		InternalError(w, r, confErr)
 		return
 	}
 	if confErr == nil && confirmedRow.LastCheckedAt.Valid &&
-		time.Since(confirmedRow.LastCheckedAt.Time) < s.opts.LinkTTL {
+		time.Since(confirmedRow.LastCheckedAt.Time) < s.opts.LinkTTL &&
+		(jobErr != nil || job.CompletedAt.Time.Before(confirmedRow.LastCheckedAt.Time)) {
 		env, ok, err := s.dedupeEnvelope(r, &confirmedRow, host)
 		if err != nil {
 			InternalError(w, r, err)
@@ -288,12 +295,7 @@ func (s *Server) getLatestCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Source 2 — the newest done live-check job inside the TTL.
-	job, err := s.checks.JobDedupe(r.Context(), host, s.opts.LinkTTL)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		InternalError(w, r, err)
-		return
-	}
-	if err == nil {
+	if jobErr == nil {
 		env, err := s.jobEnvelope(r, &jobFields{
 			ID: job.ID, Host: job.Host, Status: string(job.Status), Result: job.Result,
 			Error: job.Error, CreatedAt: job.CreatedAt, CompletedAt: job.CompletedAt,

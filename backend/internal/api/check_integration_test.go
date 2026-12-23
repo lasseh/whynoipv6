@@ -344,6 +344,26 @@ func TestLatestCheck(t *testing.T) {
 		t.Errorf("jobonly envelope = %+v", env)
 	}
 
+	// Both sources for one host: the newer result wins, whichever it is.
+	for _, tc := range []struct {
+		name, jobAge string
+		wantJob      bool
+	}{
+		{"job older than the crawl", "3 days", false},
+		{"job newer than the crawl", "1 day", true},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO check_job (host, requester_ip, status, result, completed_at, created_at)
+			 VALUES ('tracked.no', '192.0.2.1', 'done', '{"checks":{}}', now() - $1::interval, now() - $1::interval)`,
+			tc.jobAge); err != nil {
+			t.Fatal(err)
+		}
+		env.ID = nil
+		if r := getJSON(t, srv.URL+"/check/latest?host=tracked.no", &env); r.StatusCode != 200 || (env.ID != nil) != tc.wantJob {
+			t.Errorf("%s: %d id=%v, want the job: %t", tc.name, r.StatusCode, env.ID, tc.wantJob)
+		}
+	}
+
 	// Beyond the TTL and unknown hosts → 404; junk → 400. No job rows were
 	// created by any of these reads.
 	var problem struct{ Type string }
@@ -357,7 +377,7 @@ func TestLatestCheck(t *testing.T) {
 		t.Errorf("junk host: %d, want 400", r.StatusCode)
 	}
 	var jobs int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM check_job").Scan(&jobs); err != nil || jobs != 2 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM check_job").Scan(&jobs); err != nil || jobs != 4 {
 		t.Errorf("read side must create no job rows (n=%d)", jobs)
 	}
 }
