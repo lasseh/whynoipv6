@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/lasseh/whynoipv6/internal/domain"
@@ -156,5 +157,18 @@ func TestMaskObservationTotality(t *testing.T) {
 
 	if maskObservation(nil, true) != nil {
 		t.Error("a NULL observation must render as null")
+	}
+}
+
+// TestParseDomainFilterBoundsSearch: the longest hostname is searchable, one
+// byte more is a validation error on q.
+func TestParseDomainFilterBoundsSearch(t *testing.T) {
+	if _, err := parseDomainFilter(url.Values{"q": {strings.Repeat("a", maxSearchBytes)}}); err != nil {
+		t.Errorf("a term of %d bytes was rejected: %v", maxSearchBytes, err)
+	}
+	_, err := parseDomainFilter(url.Values{"q": {strings.Repeat("a", maxSearchBytes+1)}})
+	var ve validationError
+	if !errors.As(err, &ve) || ve.field != "q" {
+		t.Errorf("a longer term: err = %v, want a validation error on q", err)
 	}
 }

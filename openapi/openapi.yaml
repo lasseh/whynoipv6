@@ -366,6 +366,7 @@ paths:
             text/csv:
               schema: { type: string }
         "400": { $ref: "#/components/responses/InvalidParameter" }
+        "422": { $ref: "#/components/responses/ValidationError" }
   /asns/{number}:
     get:
       operationId: getASN
@@ -1092,8 +1093,8 @@ components:
         Substring search. On the domain lists it overrides the ?sort= ordering
         and orders by rank with rank-NULL rows last (?sort= still scopes the
         cursor); on /asns it filters the leaderboard without changing its
-        ordering.
-      schema: { type: string }
+        ordering. A term over 253 bytes answers 422.
+      schema: { type: string, maxLength: 253 }
     fields:
       name: fields
       in: query

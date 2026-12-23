@@ -119,6 +119,9 @@ func TestCountries(t *testing.T) {
 // TestAsns (07 §4.6): count_v4 synthesized, sort/q variants, scoped list.
 func TestAsns(t *testing.T) {
 	srv := newEntityAPI(t)
+	if r, _ := fetch(t, srv.URL+"/asns?q="+strings.Repeat("a", 254)); r.StatusCode != 422 {
+		t.Errorf("over-long search term: %d, want 422", r.StatusCode)
+	}
 	var detail struct {
 		Number     int64 `json:"number"`
 		CountTotal int32 `json:"count_total"`

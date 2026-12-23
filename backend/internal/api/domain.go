@@ -308,8 +308,18 @@ func parseDomainFilter(q url.Values) (domainFilterSpec, error) {
 	// metacharacters, so only surrounding whitespace is dropped here. A
 	// blank term is no filter.
 	f.Query = strings.TrimSpace(q.Get("q"))
+	if len(f.Query) > maxSearchBytes {
+		return f, validationError{"q", searchTooLong}
+	}
 	return f, nil
 }
+
+// maxSearchBytes bounds ?q=. It is the longest hostname, so no longer term
+// can match one.
+const (
+	maxSearchBytes = 253
+	searchTooLong  = "must be at most 253 bytes"
+)
 
 // isUnfiltered reports whether the global max(rank) count shortcut applies.
 func isUnfiltered(f *postgres.DomainListFilter) bool {

@@ -32,6 +32,10 @@ func asnBody(number int64, name string, total, v6 int32) ASNBody {
 // keyset-paginated on (count, number) descending.
 func (s *Server) listASNs(w http.ResponseWriter, r *http.Request) {
 	search := r.URL.Query().Get("q")
+	if len(search) > maxSearchBytes {
+		ValidationError(w, r, []FieldError{{Field: "q", Reason: searchTooLong}})
+		return
+	}
 	ServeList(s, w, r, ListSpec[postgres.ASNRow, ASNBody]{
 		Sorts: []string{SortCountV6, SortCountTotal},
 		Fetch: func(ctx context.Context, sortKey string, seek *Seek, lim int, backward bool) ([]postgres.ASNRow, error) {
