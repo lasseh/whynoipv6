@@ -182,7 +182,7 @@ func (s *Server) getDomainHistory(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, err)
 		return
 	}
-	if CacheList(w, r, generation) {
+	if CacheDetail(w, r, generation, detailLastChange(&row)) {
 		return
 	}
 

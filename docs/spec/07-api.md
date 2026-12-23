@@ -1066,7 +1066,7 @@ Daily-batch, fully-public data behind a CDN is the ideal caching case; caching +
 | Class | `Cache-Control` | Validators |
 |---|---|---|
 | List / leaderboard / stats (`/domains*`, `/countries*`, `/asns*`, `/providers*`, `/stats/*`) | `public, max-age=300, s-maxage=<until-next-crawl>, stale-while-revalidate=600, stale-if-error=86400` | `ETag` from crawl `generation` (+ query fingerprint); `Last-Modified` from crawl ts; honor `If-None-Match` → `304` |
-| Domain / country / asn / provider / campaign detail | as above; ETag tied to that entity's last confirmed transition | `304` on `If-None-Match` |
+| Domain / country / asn / provider / campaign detail, and `/domains/{host}/history` (since 2026-12-23: it replays the live changelog) | as above; ETag tied to that entity's last confirmed transition | `304` on `If-None-Match` |
 | Changelog lists (`/changelog` + scoped) and change feeds (`*.atom`, `*.feed.json`) | `public, max-age=300` | `ETag` from the scope window's `max(changelog.ts)` (+ query fingerprint) — **not** the daily `generation`: the crawler commits transitions continuously, and a generation-seeded ETag would 304-freeze the live surface until the next stats tick |
 | Badge SVG/JSON (`/badge/*`) | `public, max-age=86400` | `ETag` from generation |
 | Datasets manifest (`/datasets`) | `public, max-age=300` | — |

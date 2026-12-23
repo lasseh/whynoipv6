@@ -542,13 +542,19 @@ func TestDetailMasking(t *testing.T) {
 }
 
 // TestDetailETagTracksTransitions (07 §6.1 row 2, review issue 06): the
-// detail ETag is tied to the entity's last confirmed transition, so a
+// detail and history ETag is tied to the entity's last confirmed transition, so a
 // transition invalidates a CDN copy when it commits. Seeded from the daily
 // generation instead, this revalidation 304s and the edge keeps serving the
 // pre-transition body until the next stats tick.
 func TestDetailETagTracksTransitions(t *testing.T) {
+	for _, url := range []string{"/domains/d1.example", "/domains/d1.example/history"} {
+		t.Run(url, func(t *testing.T) { checkETagTracksTransition(t, url) })
+	}
+}
+
+func checkETagTracksTransition(t *testing.T, url string) {
+	t.Helper()
 	srv, pool := newAPI(t)
-	const url = "/domains/d1.example"
 
 	resp, _ := fetch(t, srv.URL+url)
 	before := resp.Header.Get("ETag")
