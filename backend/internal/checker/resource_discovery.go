@@ -153,6 +153,10 @@ func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.I
 		if err != nil {
 			return nil, nil, fmt.Errorf("http request: %w", err)
 		}
+		if pageWithheld(resp.StatusCode) {
+			_ = resp.Body.Close()
+			return nil, nil, fmt.Errorf("status %d", resp.StatusCode)
+		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, resourceMaxBodySize))
 		_ = resp.Body.Close()
 		if readErr != nil {
@@ -172,6 +176,16 @@ func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.I
 		remaining--
 		host, addr = next, nextIP
 	}
+}
+
+// pageWithheld reports a status that says the site has a page and did not
+// give it to us: it refused the client, throttled it, or failed. That body
+// lists none of the page's hosts, so reading it would claim the page has no
+// external dependencies. A 404 or a redirect off the site is what visitors
+// get too, and stays the page.
+func pageWithheld(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+		status >= http.StatusInternalServerError
 }
 
 // inScopeRedirect reports the host of a redirect the pinned client could

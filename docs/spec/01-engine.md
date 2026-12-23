@@ -519,9 +519,12 @@ _Erratum 2026-09-02: the tokenizer bullet's source list is amended — a second 
 
 | Outcome | Result.Status | Details |
 |---|---|---|
-| fetch succeeded (any HTTP response) | `StatusSupported` | `"hosts": []string` (may be empty), `"total_hosts": int` |
+| fetch succeeded (any HTTP response except the row below) | `StatusSupported` | `"hosts": []string` (may be empty), `"total_hosts": int` |
 | no AAAA on the entity host (engine-internal re-check of the phase-2 gate) | `StatusNotApplicable` | `"reason": errNoAAAARecord` |
+| response is 403, 429 or 5xx | `StatusError` | `"error": "fetch failed: status <N>"` |
 | blocked address / fetch / TLS failure | `StatusError` | `"error": "<message>"` |
+
+_Erratum 2026-12-23: the third row is new. A site that refuses the crawler, throttles it or is failing serves an error page without the page's links. Read as the page, that was "no external dependencies": `resources = not_applicable`, which passes `ipv6_only` and `saint`. It now defers, so a confirmed value stays and a site that always refuses the crawler never gets a first one. A 404 and a redirect off the site still count, because visitors get the same response. Values confirmed from an error page before this change are not reset by it. `TestResourceDiscoveryDefersOnAWithheldPage` pins the statuses._
 
 **Decision:** the design's discovery status `ok` is carried as `StatusSupported` (the 5-valued `CheckStatus` has no `ok`; `supported` here means "discovery succeeded", and nothing maps this check's status to a public dimension — the crawler consumes `Details["hosts"]`, and the roll-up alone produces the `resources` observation). **Decision:** details key for the list is `"hosts"` (design pins `{total_hosts}`; the list key is new with the truncation gone). An empty list is a valid `supported` outcome (v6audit returned `not_applicable` for "no external resources"; the adapted check does not — an empty dependency set is information, and the roll-up defines its own empty-set branch).
 

@@ -251,6 +251,37 @@ func TestResourceDiscoveryNeedsAAAAOnTheHop(t *testing.T) {
 	}
 }
 
+// TestResourceDiscoveryDefersOnAWithheldPage: an error page is not the page,
+// so its lack of links must not read as "no external dependencies". A 404 is
+// what every visitor gets and still counts.
+func TestResourceDiscoveryDefersOnAWithheldPage(t *testing.T) {
+	for status, want := range map[int]CheckStatus{
+		http.StatusOK:                  StatusSupported,
+		http.StatusNotFound:            StatusSupported,
+		http.StatusForbidden:           StatusError,
+		http.StatusTooManyRequests:     StatusError,
+		http.StatusInternalServerError: StatusError,
+		http.StatusServiceUnavailable:  StatusError,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			port, roots := siteTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte("<html><body>hello</body></html>"))
+			}), "example.com")
+			z := newZone(t, "example.com. 3600 IN AAAA ::1")
+			c := &ResourceDiscovery{dialer: loopbackDialer(t, z), port: port, rootCAs: roots}
+
+			res, err := c.Check(context.Background(), "example.com", KindApex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != want {
+				t.Errorf("status %d gave %s, want %s: %+v", status, res.Status, want, res.Detail)
+			}
+		})
+	}
+}
+
 // hostOnly strips any :port from a Host header.
 func hostOnly(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
