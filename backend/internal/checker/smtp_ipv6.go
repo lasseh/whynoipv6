@@ -3,6 +3,7 @@ package checker
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -40,7 +41,7 @@ func (c *SMTPIPv6) Check(ctx context.Context, domain string, kind Kind) (Result,
 	d := &SMTPDetail{}
 
 	// Lookup MX records.
-	mxRecords, _, err := c.dialer.Resolver().LookupMX(ctx, domain)
+	mxRecords, err := c.dialer.Resolver().LookupMX(ctx, domain)
 	if err != nil {
 		d.Error = err.Error()
 		return Result{Status: StatusError, Detail: d, Latency: time.Since(start)}, nil
@@ -100,7 +101,9 @@ func (c *SMTPIPv6) Check(ctx context.Context, domain string, kind Kind) (Result,
 		// route the dial, so the MX never saw it. A host that loses its
 		// IPv6 route would otherwise mark every MX in the frontier
 		// unsupported at full speed instead of timing out slowly.
-		if isTimeout(lastErr) || isUnreachable(lastErr) {
+		//
+		// A failed AAAA lookup never reached the MX either.
+		if isTimeout(lastErr) || isUnreachable(lastErr) || errors.Is(lastErr, errMXHostLookup) {
 			return Result{Status: StatusError, Detail: d, Latency: time.Since(start)}, nil
 		}
 	}
@@ -112,10 +115,17 @@ func (c *SMTPIPv6) Check(ctx context.Context, domain string, kind Kind) (Result,
 	}, nil
 }
 
+// errMXHostLookup marks an MX host whose AAAA lookup failed, as opposed to
+// one that has no AAAA.
+var errMXHostLookup = errors.New("MX host lookup failed")
+
 func (c *SMTPIPv6) tryMX(ctx context.Context, mxHost string, preference uint16) (Result, error) {
 	// Resolve AAAA for MX host.
 	ips, _, _, _, err := c.dialer.Resolver().LookupAAAA(ctx, mxHost)
-	if err != nil || len(ips) == 0 {
+	if err != nil {
+		return Result{}, fmt.Errorf("%w: %w", errMXHostLookup, err)
+	}
+	if len(ips) == 0 {
 		return Result{}, fmt.Errorf("no AAAA record for MX host %s", mxHost)
 	}
 

@@ -31,7 +31,15 @@ func (c *DNSPTRIPv6) Check(ctx context.Context, domain string, kind Kind) (Resul
 
 	// Resolve AAAA records.
 	ips, _, _, _, err := c.dialer.Resolver().LookupAAAA(ctx, domain)
-	if err != nil || len(ips) == 0 {
+	if err != nil {
+		d.Error = err.Error()
+		return Result{
+			Status:  StatusError,
+			Detail:  d,
+			Latency: time.Since(start),
+		}, nil
+	}
+	if len(ips) == 0 {
 		d.Reason = errNoAAAARecord
 		return Result{
 			Status:  StatusNotApplicable,
@@ -47,10 +55,14 @@ func (c *DNSPTRIPv6) Check(ctx context.Context, domain string, kind Kind) (Resul
 	var checks []PTRCheck
 	allConfirmed := true
 	anyPTR := false
+	var lastLookupErr error
 
 	for _, ip := range ips {
 		reverseName := reverseIPv6(ip)
 		ptrNames, lookupErr := c.dialer.Resolver().LookupPTR(ctx, reverseName)
+		if lookupErr != nil {
+			lastLookupErr = lookupErr
+		}
 		if lookupErr != nil || len(ptrNames) == 0 {
 			checks = append(checks, PTRCheck{
 				Address:          ip.String(),
@@ -95,6 +107,10 @@ func (c *DNSPTRIPv6) Check(ctx context.Context, domain string, kind Kind) (Resul
 		status = StatusSupported
 	case anyPTR:
 		status = StatusPartial
+	case lastLookupErr != nil:
+		// No PTR was found, but not every address was answered for.
+		status = StatusError
+		d.Error = lastLookupErr.Error()
 	default:
 		status = StatusUnsupported
 	}

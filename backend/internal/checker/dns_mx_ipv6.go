@@ -27,20 +27,12 @@ func (c *DNSMXIPv6) Check(ctx context.Context, domain string, kind Kind) (Result
 
 	d := &MXDetail{}
 
-	mxRecords, rcode, err := c.dialer.Resolver().LookupMX(ctx, domain)
-	if err != nil {
-		d.Error = err.Error()
-		return Result{
-			Status:  StatusError,
-			Detail:  d,
-			Latency: time.Since(start),
-		}, nil
-	}
+	mxRecords, err := c.dialer.Resolver().LookupMX(ctx, domain)
 	// A SERVFAIL/REFUSED answer is resolver trouble, not "no MX": read as
 	// empty it would run the implicit-MX fallback and land on a definitive
 	// not_applicable (02 §4). NXDOMAIN is a real empty answer.
-	if rcode != RcodeNoError && rcode != RcodeNXDomain {
-		d.Error = "mx lookup for " + domain + " returned " + rcode
+	if err != nil {
+		d.Error = err.Error()
 		return Result{
 			Status:  StatusError,
 			Detail:  d,

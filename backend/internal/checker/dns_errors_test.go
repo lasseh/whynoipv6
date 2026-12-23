@@ -2,7 +2,9 @@ package checker
 
 import (
 	"context"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -163,5 +165,113 @@ func TestDNSNSWalkUpStopsAtICANNSuffixOnly(t *testing.T) {
 	}
 	if d := res.Detail.(*NSDetail); d.Zone != "github.io" {
 		t.Errorf("zone = %q, want github.io", d.Zone)
+	}
+}
+
+// rcodeServer answers every query with one rcode and no records.
+func rcodeServer(t *testing.T, rcode int) string {
+	t.Helper()
+	return startFakeDNS(t, func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetRcode(r, rcode)
+		_ = w.WriteMsg(m)
+	})
+}
+
+// TestRetryUsesTheOtherUpstream: with one of two upstreams broken, every
+// lookup succeeds however many share the resolver.
+func TestRetryUsesTheOtherUpstream(t *testing.T) {
+	good := startFakeDNS(t, newZone(t, "example.org. 3600 IN A 192.0.2.1").handler)
+	r := NewResolver([]string{rcodeServer(t, dns.RcodeServerFailure), good})
+
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			for range 20 {
+				if ips, err := r.LookupA(context.Background(), "example.org"); err != nil || len(ips) != 1 {
+					t.Errorf("lookup with one healthy upstream: ips=%v err=%v", ips, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestLookupsReportResolverTrouble: only NOERROR and NXDOMAIN are answers.
+// Any other rcode is an error in every lookup, and AAAA keeps the rcode
+// beside it for the consensus layer.
+func TestLookupsReportResolverTrouble(t *testing.T) {
+	ctx := context.Background()
+	lookups := map[string]func(r *Resolver) error{
+		"A":   func(r *Resolver) error { _, err := r.LookupA(ctx, "example.org"); return err },
+		"MX":  func(r *Resolver) error { _, err := r.LookupMX(ctx, "example.org"); return err },
+		"TXT": func(r *Resolver) error { _, err := r.LookupTXT(ctx, "example.org"); return err },
+		"PTR": func(r *Resolver) error { _, err := r.LookupPTR(ctx, "example.org"); return err },
+	}
+	for _, rcode := range []int{dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNameError} {
+		text := dns.RcodeToString[rcode]
+		r := NewResolver([]string{rcodeServer(t, rcode)})
+		wantErr := rcode != dns.RcodeNameError
+		for name, lookup := range lookups {
+			if err := lookup(r); (err != nil) != wantErr {
+				t.Errorf("%s with %s: err = %v, want an error: %t", name, text, err, wantErr)
+			}
+		}
+		_, _, _, got, err := r.LookupAAAA(ctx, "example.org")
+		if (err != nil) != wantErr || got != text {
+			t.Errorf("AAAA with %s: rcode = %q err = %v, want the rcode and an error: %t", text, got, err, wantErr)
+		}
+	}
+}
+
+// TestChecksDeferOnResolverTrouble: a lookup that failed is not evidence of a
+// missing record, so each check that needed it reports error.
+func TestChecksDeferOnResolverTrouble(t *testing.T) {
+	const addr = "example.org. 3600 IN AAAA 2001:db8::1"
+	rev := reverseIPv6(net.ParseIP("2001:db8::1"))
+
+	for name, tc := range map[string]struct {
+		records  []string
+		servfail string
+		check    func(d *SafeDialer) Checker
+		want     CheckStatus
+	}{
+		"ptr address lookup": {nil, "example.org.", func(d *SafeDialer) Checker { return NewDNSPTRIPv6(d) }, StatusError},
+		"ptr lookup":         {[]string{addr}, rev, func(d *SafeDialer) Checker { return NewDNSPTRIPv6(d) }, StatusError},
+		"smtp mx lookup":     {nil, "example.org.", func(d *SafeDialer) Checker { return NewSMTPIPv6(d) }, StatusError},
+		"smtp mx host lookup": {
+			[]string{"example.org. 3600 IN MX 10 mx.example.org."},
+			"mx.example.org.", func(d *SafeDialer) Checker { return NewSMTPIPv6(d) }, StatusError,
+		},
+		"parity a lookup": {nil, "example.org.", func(d *SafeDialer) Checker { return NewResponseParity(d) }, StatusError},
+		"spf include": {
+			[]string{`example.org. 3600 IN TXT "v=spf1 include:spf.example.net -all"`},
+			"spf.example.net.", func(d *SafeDialer) Checker { return NewSPFIPv6(d) }, StatusError,
+		},
+		"spf mx host": {
+			[]string{`example.org. 3600 IN TXT "v=spf1 mx -all"`, "example.org. 3600 IN MX 10 mx.example.org."},
+			"mx.example.org.", func(d *SafeDialer) Checker { return NewSPFIPv6(d) }, StatusError,
+		},
+		// A pass path that was found stands, whatever else failed.
+		"spf include beside ip6": {
+			[]string{`example.org. 3600 IN TXT "v=spf1 ip6:2001:db8::/32 include:spf.example.net -all"`},
+			"spf.example.net.", func(d *SafeDialer) Checker { return NewSPFIPv6(d) }, StatusSupported,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			z := newZone(t, tc.records...)
+			z.servfail[tc.servfail] = true
+			res, err := tc.check(zoneDialer(t, z)).Check(context.Background(), "example.org", KindApex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != tc.want {
+				t.Errorf("status = %s, want %s: %+v", res.Status, tc.want, res.Detail)
+			}
+			if tc.want == StatusError && !strings.Contains(res.Detail.common().Error, "SERVFAIL") {
+				t.Errorf("error = %q, want it to name SERVFAIL", res.Detail.common().Error)
+			}
+		})
 	}
 }

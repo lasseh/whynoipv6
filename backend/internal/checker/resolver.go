@@ -55,20 +55,21 @@ const BulkQueryBudget = 2 * dnsTimeout
 // has time to run. Call before first use — not safe concurrently.
 func (r *Resolver) SetAttemptTimeout(d time.Duration) { r.attemptTimeout = d }
 
-// nextUpstream returns the next upstream in round-robin order.
-func (r *Resolver) nextUpstream() string {
+// nextUpstreams returns the next upstream in round-robin order and the one
+// after it, for the retry. Both come from one turn: concurrent lookups share
+// the counter, so taking a second turn could land on the same upstream again.
+func (r *Resolver) nextUpstreams() (first, retry string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	upstream := r.upstreams[r.idx%len(r.upstreams)]
+	n := len(r.upstreams)
+	first, retry = r.upstreams[r.idx%n], r.upstreams[(r.idx+1)%n]
 	r.idx++
-	return upstream
+	return first, retry
 }
 
-// Query sends a DNS query and returns the response.
+// query sends a DNS query to one upstream and returns the response.
 // It tries UDP first, falling back to TCP on truncation.
-func (r *Resolver) Query(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
-	upstream := r.nextUpstream()
-
+func (r *Resolver) query(ctx context.Context, msg *dns.Msg, upstream string) (*dns.Msg, error) {
 	timeout := dnsTimeout
 	if r.attemptTimeout > 0 {
 		timeout = r.attemptTimeout
@@ -108,12 +109,12 @@ func (r *Resolver) Query(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 }
 
 // QueryWithRetry sends a DNS query, retrying once on transport error,
-// SERVFAIL, or REFUSED. The retry lands on the next upstream via the
-// round-robin in Query.
+// SERVFAIL, or REFUSED. The retry goes to the next upstream.
 func (r *Resolver) QueryWithRetry(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
-	resp, err := r.Query(ctx, msg)
+	first, retry := r.nextUpstreams()
+	resp, err := r.query(ctx, msg, first)
 	if err != nil || (resp != nil && (resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused)) {
-		resp2, err2 := r.Query(ctx, msg)
+		resp2, err2 := r.query(ctx, msg, retry)
 		if err2 != nil {
 			if err != nil {
 				return nil, err // return original error
@@ -134,26 +135,43 @@ func setEDNS0(msg *dns.Msg) {
 	}
 }
 
-// LookupAAAA resolves AAAA records for the given FQDN.
-// It follows CNAME chains up to maxCNAMEHops.
-func (r *Resolver) LookupAAAA(ctx context.Context, name string) (retIPs []net.IP, retCNAMEs []string, retTTL int, retRcode string, retErr error) {
-	fqdn := dns.Fqdn(name)
-	var ttl uint32
-
+// ask sends one recursive question. NOERROR and NXDOMAIN are answers; any
+// other rcode is resolver trouble and comes back as an error, with the
+// response beside it for callers that report the rcode.
+func (r *Resolver) ask(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
 	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypeAAAA)
-	msg.RecursionDesired = true
+	msg.SetQuestion(dns.Fqdn(name), qtype) // also sets RD
 	setEDNS0(msg)
 
 	resp, err := r.QueryWithRetry(ctx, msg)
 	if err != nil {
-		return nil, nil, 0, "", fmt.Errorf("aaaa lookup for %s: %w", name, err)
+		return nil, fmt.Errorf("%s lookup for %s: %w", dns.TypeToString[qtype], name, err)
 	}
+	if resp.Rcode != dns.RcodeSuccess && resp.Rcode != dns.RcodeNameError {
+		return resp, fmt.Errorf("%s lookup for %s returned %s",
+			dns.TypeToString[qtype], name, dns.RcodeToString[resp.Rcode])
+	}
+	return resp, nil
+}
 
-	rcode := dns.RcodeToString[resp.Rcode]
+// rcodeText is the rcode's name, "" when no response arrived.
+func rcodeText(resp *dns.Msg) string {
+	if resp == nil {
+		return ""
+	}
+	return dns.RcodeToString[resp.Rcode]
+}
 
-	if resp.Rcode == dns.RcodeServerFailure {
-		return nil, nil, 0, rcode, fmt.Errorf("SERVFAIL for %s", name)
+// LookupAAAA resolves AAAA records for the given FQDN.
+// It follows CNAME chains up to maxCNAMEHops. A failed lookup returns the
+// rcode beside the error: the consensus layer reads both.
+func (r *Resolver) LookupAAAA(ctx context.Context, name string) (retIPs []net.IP, retCNAMEs []string, retTTL int, retRcode string, retErr error) {
+	var ttl uint32
+
+	resp, err := r.ask(ctx, name, dns.TypeAAAA)
+	rcode := rcodeText(resp)
+	if err != nil {
+		return nil, nil, 0, rcode, err
 	}
 	if resp.Rcode == dns.RcodeNameError {
 		return nil, nil, 0, rcode, nil // NXDOMAIN
@@ -182,21 +200,14 @@ func (r *Resolver) LookupAAAA(ctx context.Context, name string) (retIPs []net.IP
 				break // CNAME loop detected
 			}
 			seen[target] = true
-			msg2 := new(dns.Msg)
-			msg2.SetQuestion(dns.Fqdn(target), dns.TypeAAAA)
-			msg2.RecursionDesired = true
-			setEDNS0(msg2)
 
 			// A chase that fails is a failed lookup, not an empty answer:
 			// returned as NOERROR-empty it would be a valid `empty` vote in
 			// the consensus reduce (02 §2.3) and a definitive no-AAAA to the
 			// bulk callers.
-			resp2, err2 := r.QueryWithRetry(ctx, msg2)
+			resp2, err2 := r.ask(ctx, target, dns.TypeAAAA)
 			if err2 != nil {
-				return nil, cnameChain, 0, "", fmt.Errorf("aaaa lookup for %s (cname %s): %w", name, target, err2)
-			}
-			if resp2.Rcode == dns.RcodeServerFailure {
-				return nil, cnameChain, 0, dns.RcodeToString[resp2.Rcode], fmt.Errorf("SERVFAIL for %s (cname %s)", name, target)
+				return nil, cnameChain, 0, rcodeText(resp2), fmt.Errorf("cname of %s: %w", name, err2)
 			}
 			var nextTarget string
 			for _, rr := range resp2.Answer {
@@ -223,20 +234,9 @@ func (r *Resolver) LookupAAAA(ctx context.Context, name string) (retIPs []net.IP
 
 // LookupA resolves A records for the given name.
 func (r *Resolver) LookupA(ctx context.Context, name string) ([]net.IP, error) {
-	fqdn := dns.Fqdn(name)
-
-	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypeA)
-	msg.RecursionDesired = true
-	setEDNS0(msg)
-
-	resp, err := r.QueryWithRetry(ctx, msg)
+	resp, err := r.ask(ctx, name, dns.TypeA)
 	if err != nil {
-		return nil, fmt.Errorf("a lookup for %s: %w", name, err)
-	}
-
-	if resp.Rcode != dns.RcodeSuccess {
-		return nil, nil
+		return nil, err
 	}
 
 	var ips []net.IP
@@ -253,25 +253,15 @@ func (r *Resolver) LookupA(ctx context.Context, name string) ([]net.IP, error) {
 var errNXDomain = errors.New("NXDOMAIN")
 
 // LookupNS resolves NS records for the given name. NXDOMAIN wraps
-// errNXDomain; every other non-NOERROR rcode is reported as an error too.
+// errNXDomain.
 func (r *Resolver) LookupNS(ctx context.Context, name string) ([]string, error) {
-	fqdn := dns.Fqdn(name)
-
-	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypeNS)
-	msg.RecursionDesired = true
-	setEDNS0(msg)
-
-	resp, err := r.QueryWithRetry(ctx, msg)
+	resp, err := r.ask(ctx, name, dns.TypeNS)
 	if err != nil {
-		return nil, fmt.Errorf("ns lookup for %s: %w", name, err)
+		return nil, err
 	}
 
 	if resp.Rcode == dns.RcodeNameError {
-		return nil, fmt.Errorf("ns lookup for %s: %w", name, errNXDomain)
-	}
-	if resp.Rcode != dns.RcodeSuccess {
-		return nil, fmt.Errorf("ns lookup for %s returned %s", name, dns.RcodeToString[resp.Rcode])
+		return nil, fmt.Errorf("NS lookup for %s: %w", name, errNXDomain)
 	}
 
 	var nameservers []string
@@ -283,23 +273,11 @@ func (r *Resolver) LookupNS(ctx context.Context, name string) ([]string, error) 
 	return nameservers, nil
 }
 
-// LookupMX resolves MX records for the given name, sorted by preference.
-func (r *Resolver) LookupMX(ctx context.Context, name string) ([]*dns.MX, string, error) {
-	fqdn := dns.Fqdn(name)
-
-	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypeMX)
-	msg.RecursionDesired = true
-	setEDNS0(msg)
-
-	resp, err := r.QueryWithRetry(ctx, msg)
+// LookupMX resolves MX records for the given name; the caller sorts them.
+func (r *Resolver) LookupMX(ctx context.Context, name string) ([]*dns.MX, error) {
+	resp, err := r.ask(ctx, name, dns.TypeMX)
 	if err != nil {
-		return nil, "", fmt.Errorf("mx lookup for %s: %w", name, err)
-	}
-
-	rcode := dns.RcodeToString[resp.Rcode]
-	if resp.Rcode != dns.RcodeSuccess {
-		return nil, rcode, nil
+		return nil, err
 	}
 
 	var records []*dns.MX
@@ -308,25 +286,14 @@ func (r *Resolver) LookupMX(ctx context.Context, name string) ([]*dns.MX, string
 			records = append(records, mx)
 		}
 	}
-	return records, rcode, nil
+	return records, nil
 }
 
 // LookupTXT resolves TXT records for the given name.
 func (r *Resolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	fqdn := dns.Fqdn(name)
-
-	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypeTXT)
-	msg.RecursionDesired = true
-	setEDNS0(msg)
-
-	resp, err := r.QueryWithRetry(ctx, msg)
+	resp, err := r.ask(ctx, name, dns.TypeTXT)
 	if err != nil {
-		return nil, fmt.Errorf("txt lookup for %s: %w", name, err)
-	}
-
-	if resp.Rcode != dns.RcodeSuccess {
-		return nil, nil
+		return nil, err
 	}
 
 	var records []string
@@ -345,20 +312,9 @@ func (r *Resolver) LookupTXT(ctx context.Context, name string) ([]string, error)
 
 // LookupPTR resolves PTR records for the given reverse DNS name.
 func (r *Resolver) LookupPTR(ctx context.Context, name string) ([]string, error) {
-	fqdn := dns.Fqdn(name)
-
-	msg := new(dns.Msg)
-	msg.SetQuestion(fqdn, dns.TypePTR)
-	msg.RecursionDesired = true
-	setEDNS0(msg)
-
-	resp, err := r.QueryWithRetry(ctx, msg)
+	resp, err := r.ask(ctx, name, dns.TypePTR)
 	if err != nil {
-		return nil, fmt.Errorf("ptr lookup for %s: %w", name, err)
-	}
-
-	if resp.Rcode != dns.RcodeSuccess {
-		return nil, nil
+		return nil, err
 	}
 
 	var names []string

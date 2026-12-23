@@ -236,8 +236,8 @@ func reduce(ans checker.AAAAAnswer, err error) (symbol string) {
 
 Two traps this table exists to close (both verified against the lifted `resolver.go`):
 
-- **SERVFAIL** surfaces from the lifted `LookupAAAA` as a Go error (`"SERVFAIL for %s"`), not as an rcode-bearing answer → non-answer. SERVFAIL is "the resolver could not determine an answer" (e.g. broken DNSSEC seen by all three validating resolvers); it is **never a vote**.
-- **REFUSED** (and every other non-NOERROR/non-NXDOMAIN rcode) passes through the lifted `LookupAAAA` as a normal return with zero answer records. It MUST classify as the `error` symbol, never as `empty` — the reduction keys on rcode, not on `len(ips)`.
+- **SERVFAIL** surfaces from the lifted `LookupAAAA` as a Go error with the rcode beside it → non-answer. SERVFAIL is "the resolver could not determine an answer" (e.g. broken DNSSEC seen by all three validating resolvers); it is **never a vote**.
+- **REFUSED** (and every other non-NOERROR/non-NXDOMAIN rcode) surfaces the same way (since 2026-12-23; it used to be a normal return with zero answer records). It MUST classify as the `error` symbol, never as `empty` — the reduction keys on rcode, not on `len(ips)`.
 
 The raw rcode string is captured per provider into `QuorumInfo.Rcodes` (empty string when no DNS response was received at all).
 
@@ -290,7 +290,7 @@ When **and only when** the AAAA quorum result is `empty` (NOERROR, no routable A
 - `a_absent` — NOERROR with no A records; an A-NXDOMAIN contradicting the AAAA NOERROR is **also** treated as `a_absent` (resolve contradictions in the domain's favor).
 - `a_error` — any other rcode (SERVFAIL, REFUSED, …) or transport error.
 
-**Decision:** the lifted `checker.Resolver.LookupA` cannot express this classification (it collapses every non-NOERROR rcode — including SERVFAIL — into an empty, error-free result, which would misclassify `a_error` as `a_absent`). `internal/consensus` therefore implements its own A classification directly on the bulk resolver's `QueryWithRetry`:
+**Decision:** the lifted `checker.Resolver.LookupA` cannot express this classification (it does not tell NXDOMAIN from an empty NOERROR; until 2026-12-23 it also returned SERVFAIL as empty). `internal/consensus` therefore implements its own A classification directly on the bulk resolver's `QueryWithRetry`:
 
 ```go
 func (r *Resolver) classifyA(ctx context.Context, name string) string {

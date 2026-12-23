@@ -19,8 +19,17 @@ const maxMXAddressLookups = 10
 // error "too many DNS lookups" (01-engine.md §11.11) — not just a top-level
 // include:, which was the only branch that used to report it.
 type spfEval struct {
-	lookups  int
-	exceeded bool
+	lookups   int
+	exceeded  bool
+	lookupErr error // last failed DNS lookup of a mechanism's target
+}
+
+// failed records a lookup that went wrong and reports whether it did.
+func (e *spfEval) failed(err error) bool {
+	if err != nil {
+		e.lookupErr = err
+	}
+	return err != nil
 }
 
 // spend charges one term lookup; false means the budget is now blown and
@@ -191,7 +200,7 @@ func (c *SPFIPv6) Check(ctx context.Context, domain string, kind Kind) (Result, 
 				continue
 			}
 			ips, _, _, _, lookupErr := c.dialer.Resolver().LookupAAAA(ctx, target)
-			if lookupErr == nil && len(ips) > 0 && isPassQualifier(qual) {
+			if isPassQualifier(qual) && !ev.failed(lookupErr) && len(ips) > 0 {
 				hasImplicitIP6 = true
 			}
 			continue
@@ -214,14 +223,14 @@ func (c *SPFIPv6) Check(ctx context.Context, domain string, kind Kind) (Result, 
 				continue
 			}
 			if isPassQualifier(qual) {
-				mxRecords, _, mxErr := c.dialer.Resolver().LookupMX(ctx, target)
-				if mxErr == nil {
+				mxRecords, mxErr := c.dialer.Resolver().LookupMX(ctx, target)
+				if !ev.failed(mxErr) {
 					for i, mx := range mxRecords {
 						if i >= maxMXAddressLookups {
 							break
 						}
 						mxIPs, _, _, _, mxAAAAErr := c.dialer.Resolver().LookupAAAA(ctx, mx.Mx)
-						if mxAAAAErr == nil && len(mxIPs) > 0 {
+						if !ev.failed(mxAAAAErr) && len(mxIPs) > 0 {
 							hasImplicitIP6 = true
 							break
 						}
@@ -251,6 +260,13 @@ func (c *SPFIPv6) Check(ctx context.Context, domain string, kind Kind) (Result, 
 	// rejects IPv6 senders" for a record RFC 7208 calls permerror.
 	if ev.exceeded {
 		d.Error = "too many DNS lookups"
+		d.LookupCount = &ev.lookups
+		return Result{Status: StatusError, Detail: d, Latency: time.Since(start)}, nil
+	}
+
+	// Without a pass path, a lookup that failed may have hidden one.
+	if ev.lookupErr != nil && !hasDirectIP6 && !includeHasIP6 && !hasImplicitIP6 {
+		d.Error = ev.lookupErr.Error()
 		d.LookupCount = &ev.lookups
 		return Result{Status: StatusError, Detail: d, Latency: time.Since(start)}, nil
 	}
@@ -293,7 +309,7 @@ func (c *SPFIPv6) includeHasIPv6(ctx context.Context, domain string, ev *spfEval
 	}
 
 	txtRecords, err := c.dialer.Resolver().LookupTXT(ctx, domain)
-	if err != nil {
+	if ev.failed(err) {
 		return false
 	}
 

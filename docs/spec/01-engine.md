@@ -180,10 +180,12 @@ The `CategoryDNS/Web/Mail/Security` constants are deleted.
 - **Per-query timeout:** `dnsTimeout = 5s`, clamped to the remaining context deadline; if the deadline has already passed, return `context.DeadlineExceeded` without dialing.
 - **EDNS0:** every lookup helper calls `setEDNS0(msg)` — adds an OPT record advertising `defaultUDPSize = 4096` bytes (DO bit false) unless the message already carries EDNS0.
 - **Transport:** UDP first; on a truncated response, retry the SAME upstream over TCP.
-- **Upstream rotation:** `nextUpstream()` round-robins across the configured upstreams under a mutex, one increment per `Query` call. Combined with the retry below this yields retry-on-next-upstream behavior.
+- **Upstream rotation:** `nextUpstreams()` round-robins across the configured upstreams under a mutex, one increment per `QueryWithRetry` call, and returns the upstream for the first attempt plus the one after it for the retry (erratum 2026-12-23: two separate increments let a concurrent lookup move the counter in between, so the retry could land on the same upstream).
 - **Retry:** `QueryWithRetry` retries exactly once when the first attempt returns a transport error, SERVFAIL, or REFUSED. If the retry also errors: return the first attempt's error (if it had one) or the first attempt's rcode response. No further retries — "never retry a SERVFAIL'ing domain in a tight loop" is enforced structurally by the scheduler's recheck backoff (04-lifecycle-scheduling.md), not here.
-- **`LookupAAAA(ctx, name) (ips []net.IP, cnameChain []string, ttl int, rcode string, err error)`** — sets RD, follows CNAME chains up to `maxCNAMEHops = 10` with a `seen` map for loop detection, accumulates the full chain, tracks the minimum answer TTL. SERVFAIL → `(nil, nil, 0, "SERVFAIL", error)`. NXDOMAIN → `(nil, nil, 0, "NXDOMAIN", nil)` (not an error). NOERROR with no AAAA → empty `ips`, `err == nil`.
-- **`LookupA`**, **`LookupNS`**, **`LookupMX`** (returns records + rcode string; caller sorts by preference), **`LookupTXT`** (concatenates multi-string TXT per RFC 7208 §3.3), **`LookupPTR`** — as in the source.
+- **`LookupAAAA(ctx, name) (ips []net.IP, cnameChain []string, ttl int, rcode string, err error)`** — sets RD, follows CNAME chains up to `maxCNAMEHops = 10` with a `seen` map for loop detection, accumulates the full chain, tracks the minimum answer TTL. SERVFAIL, REFUSED and every other rcode except NOERROR and NXDOMAIN → `(nil, nil, 0, "<rcode>", error)`, on the CNAME targets too. NXDOMAIN → `(nil, nil, 0, "NXDOMAIN", nil)` (not an error). NOERROR with no AAAA → empty `ips`, `err == nil`.
+- **`LookupA`**, **`LookupNS`**, **`LookupMX`** (caller sorts by preference), **`LookupTXT`** (concatenates multi-string TXT per RFC 7208 §3.3), **`LookupPTR`** — as in the source, except for failures.
+
+_Erratum 2026-12-23: one rule for all six lookups. NOERROR and NXDOMAIN are answers; any other rcode is resolver trouble and returns an error. `LookupA`, `LookupTXT` and `LookupPTR` used to return it as an empty answer, `LookupMX` as an rcode two of its three callers dropped, and `LookupAAAA` covered SERVFAIL only, so a failing resolver was recorded as a missing record. The checks follow: `dns_ptr_ipv6` is `error` when the address lookup fails or when no PTR was found and a PTR lookup failed; `smtp_ipv6` is `error` when the MX host's AAAA lookup fails; `spf_ipv6` is `error` when no pass path was found and an `include:`, `a` or `mx` lookup failed. `TestLookupsReportResolverTrouble` and `TestChecksDeferOnResolverTrouble` pin it._
 
 ### 6.2 The cache deletion (design §2.8 A — normative)
 
@@ -191,12 +193,12 @@ Delete from the copied `resolver.go`: the `cacheEntry` type, `dnsCacheKey`, `min
 
 ```go
 // QueryWithRetry sends a DNS query, retrying once on transport error,
-// SERVFAIL, or REFUSED. The retry lands on the next upstream via the
-// round-robin in Query.
+// SERVFAIL, or REFUSED. The retry goes to the next upstream.
 func (r *Resolver) QueryWithRetry(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
-    resp, err := r.Query(ctx, msg)
+    first, retry := r.nextUpstreams()
+    resp, err := r.query(ctx, msg, first)
     if err != nil || (resp != nil && (resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused)) {
-        resp2, err2 := r.Query(ctx, msg)
+        resp2, err2 := r.query(ctx, msg, retry)
         if err2 != nil {
             if err != nil {
                 return nil, err // return original error
