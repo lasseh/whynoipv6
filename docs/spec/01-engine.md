@@ -364,6 +364,8 @@ Both `http_ipv6` and `https_ipv6` stay registered as independent phase-2 sibling
 - **Returned error:** logged (`check failed`) and stored as `Result{Status: StatusError, Details: {"error": err.Error()}, Latency: since start}`. (In practice every lifted check returns `(Result, nil)` and encodes failures in `Result.Status`; the error path is the safety net.)
 - Success: debug-log and store.
 
+_Erratum 2026-12-23: remote text is bounded. `sanitizeText` strips control bytes and clips one string to 1,024 bytes, `runCheck` applies it to every check's error text (Go's network errors quote what the remote sent), and the probe transport reads at most 256 KiB of response headers. `TestScanResultIsBounded` pins the stored size and `TestProbeTransportLimits` the transport._
+
 ## 11. The 15 checks
 
 Summary table (timeouts are per-check `context.WithTimeout` inside `Check`; "bulk" = `SafeDialer.Resolver()`; "seam" = `AAAAResolver`):

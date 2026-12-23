@@ -290,7 +290,7 @@ When **and only when** the AAAA quorum result is `empty` (NOERROR, no routable A
 - `a_absent` — NOERROR with no A records; an A-NXDOMAIN contradicting the AAAA NOERROR is **also** treated as `a_absent` (resolve contradictions in the domain's favor).
 - `a_error` — any other rcode (SERVFAIL, REFUSED, …) or transport error.
 
-**Decision:** the lifted `checker.Resolver.LookupA` cannot express this classification (it does not tell NXDOMAIN from an empty NOERROR; until 2026-12-23 it also returned SERVFAIL as empty). `internal/consensus` therefore implements its own A classification directly on the bulk resolver's `QueryWithRetry`:
+**Decision:** the lifted `checker.Resolver.LookupA` could not express this classification: until 2026-12-23 it returned SERVFAIL as an empty, error-free result, which would misclassify `a_error` as `a_absent`. It returns an error now, and the separate classification is kept. `internal/consensus` implements its own A classification directly on the bulk resolver's `QueryWithRetry`:
 
 ```go
 func (r *Resolver) classifyA(ctx context.Context, name string) string {

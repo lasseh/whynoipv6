@@ -638,11 +638,16 @@ func TestResponseParityDefersOnATimeout(t *testing.T) {
 	})
 }
 
-// TestProbeBoundsTheHandshake: net/http detaches the handshake from the
-// request's context, so without this field nothing ends a stalled one.
-func TestProbeBoundsTheHandshake(t *testing.T) {
-	if tr := (probe{port: "443"}).transport(net.IPv6loopback, "example.com", probeOptions{TLS: true}); tr.TLSHandshakeTimeout <= 0 {
+// TestProbeTransportLimits: net/http detaches the handshake from the
+// request's context, so without TLSHandshakeTimeout nothing ends a stalled
+// one. Unset, MaxResponseHeaderBytes is 10 MiB.
+func TestProbeTransportLimits(t *testing.T) {
+	tr := (probe{port: "443"}).transport(net.IPv6loopback, "example.com", probeOptions{TLS: true})
+	if tr.TLSHandshakeTimeout <= 0 {
 		t.Error("the probe transport has no TLSHandshakeTimeout")
+	}
+	if tr.MaxResponseHeaderBytes != 256<<10 {
+		t.Errorf("MaxResponseHeaderBytes = %d, want 256 KiB", tr.MaxResponseHeaderBytes)
 	}
 }
 
