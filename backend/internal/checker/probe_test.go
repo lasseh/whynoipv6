@@ -187,36 +187,45 @@ func TestResourceDiscoveryFollowsApexToWWW(t *testing.T) {
 	}
 }
 
-// TestResourceDiscoveryKeepsCrossSiteRedirects: the in-scope rule is the
-// apex and its subdomains, not "any redirect". A hop to another site would
-// be fetched on the wrong vhost, so the last response stands and discovery
-// reports what the apex itself served.
-func TestResourceDiscoveryKeepsCrossSiteRedirects(t *testing.T) {
-	port, roots := siteTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.EqualFold(hostOnly(r.Host), "example.com") {
-			http.Redirect(w, r, "https://elsewhere.example/", http.StatusFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><head><script src="https://leaked.example/x.js"></script></head></html>`))
-	}), "example.com", "elsewhere.example")
+// TestResourceDiscoveryRequiresTheOffSiteTarget: the in-scope rule is the
+// apex and its subdomains, so a redirect to another site is not followed. Its
+// target is still the one host a visitor needs, and reporting nothing would
+// read as "no external dependencies". The 3xx body is never rendered, so what
+// it references does not count.
+func TestResourceDiscoveryRequiresTheOffSiteTarget(t *testing.T) {
+	for name, location := range map[string]map[string]string{
+		"from the apex":     {"example.com": "https://elsewhere.example/"},
+		"after a www hop":   {"example.com": "https://www.example.com/", "www.example.com": "https://elsewhere.example/"},
+		"over plain http":   {"example.com": "http://elsewhere.example/"},
+		"protocol-relative": {"example.com": "//Elsewhere.Example/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port, roots := siteTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if to := location[strings.ToLower(hostOnly(r.Host))]; to != "" {
+					w.Header().Set("Location", to)
+					w.WriteHeader(http.StatusFound)
+				}
+				_, _ = w.Write([]byte(`<html><head><script src="https://leaked.example/x.js"></script></head></html>`))
+			}), "example.com", "www.example.com", "elsewhere.example")
+			z := newZone(t,
+				"example.com. 3600 IN AAAA ::1",
+				"www.example.com. 3600 IN AAAA ::1",
+				"elsewhere.example. 3600 IN AAAA ::1",
+			)
+			c := &ResourceDiscovery{dialer: loopbackDialer(t, z), port: port, rootCAs: roots}
 
-	z := newZone(t,
-		"example.com. 3600 IN AAAA ::1",
-		"elsewhere.example. 3600 IN AAAA ::1",
-	)
-	c := &ResourceDiscovery{dialer: loopbackDialer(t, z), port: port, rootCAs: roots}
-
-	res, err := c.Check(context.Background(), "example.com", KindApex)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, ok := res.Detail.(*ResourceDiscoveryDetail)
-	if !ok {
-		t.Fatalf("detail type = %T", res.Detail)
-	}
-	if slices.Contains(d.Hosts, "leaked.example") {
-		t.Errorf("hosts = %v: followed a redirect off the site", d.Hosts)
+			res, err := c.Check(context.Background(), "example.com", KindApex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, ok := res.Detail.(*ResourceDiscoveryDetail)
+			if !ok {
+				t.Fatalf("detail type = %T", res.Detail)
+			}
+			if res.Status != StatusSupported || !slices.Equal(d.Hosts, []string{"elsewhere.example"}) {
+				t.Errorf("status = %s, hosts = %v, want supported with only the redirect target", res.Status, d.Hosts)
+			}
+		})
 	}
 }
 

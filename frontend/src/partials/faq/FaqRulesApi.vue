@@ -80,7 +80,8 @@
         <p class="text-base text-gray-400">
           Saints are Heroes whose page-resource grade is Supported or Not applicable. The crawler
           grades up to 50 external hosts found in the page; it does not fetch every resource over
-          IPv6.
+          IPv6. If a site only redirects to another domain, the host it redirects to is graded
+          instead.
         </p>
       </li>
       <li class="pt-4">

@@ -81,7 +81,7 @@ func (c *ResourceDiscovery) Check(ctx context.Context, domain string, _ Kind) (R
 	}
 
 	// Fetch the page HTML over IPv6, following same-site redirects.
-	body, pageURL, err := c.fetchHTML(ctx, domain, ip)
+	body, resp, err := c.fetchHTML(ctx, domain, ip) //nolint:bodyclose // fetchHTML closes it
 	if err != nil {
 		return Result{
 			Status:  StatusError,
@@ -95,7 +95,10 @@ func (c *ResourceDiscovery) Check(ctx context.Context, domain string, _ Kind) (R
 	// outcome (discovery succeeded, no external dependencies). References
 	// resolve against the URL the body actually came from — after an
 	// apex→www hop that is the www URL, not the apex.
-	hosts := extractExternalHosts(body, pageURL, domain)
+	hosts := offSiteTarget(resp, domain)
+	if hosts == nil {
+		hosts = extractExternalHosts(body, resp.Request.URL, domain)
+	}
 	if len(hosts) > resourceMaxHosts {
 		hosts = hosts[:resourceMaxHosts]
 	}
@@ -111,8 +114,8 @@ func (c *ResourceDiscovery) Check(ctx context.Context, domain string, _ Kind) (R
 	}, nil
 }
 
-// fetchHTML fetches the page body over IPv6 and returns it with the URL it
-// finally came from.
+// fetchHTML fetches the page body over IPv6 and returns it with the response
+// it finally came from, whose own Body is already read and closed.
 //
 // Redirects within a host are followed by the pinned client. A redirect to
 // a *different* host cannot be: the transport dials one fixed IP with one
@@ -124,16 +127,16 @@ func (c *ResourceDiscovery) Check(ctx context.Context, domain string, _ Kind) (R
 //
 // So a redirect that stays *in scope* — the apex itself or a subdomain of
 // it, over the same scheme and port — gets its own hop: its own AAAA from
-// the bulk resolver, its own ValidateIP, its own pin and SNI. Arbitrary
-// cross-site redirects stay unfollowed; those really would fetch the wrong
-// vhost.
+// the bulk resolver, its own ValidateIP, its own pin and SNI. A redirect off
+// the site stays unfollowed: that page is another domain's to be graded on,
+// and only its host counts here (offSiteTarget).
 //
 // Every hop is over IPv6 or not at all. Phase 2 gates discovery on the apex
 // having AAAA, and a hop target with no AAAA is not fetched over v4 to make
 // up for it — the last response stands. A v4-only www is the www
 // dimension's story to tell, and telling it here would let a v4-only page
 // hide behind an apex with AAAA.
-func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.IP) ([]byte, *url.URL, error) {
+func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.IP) ([]byte, *http.Response, error) {
 	host, addr := apex, ip
 	remaining := discoveryMaxRedirects
 
@@ -162,16 +165,15 @@ func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.I
 		if readErr != nil {
 			return nil, nil, fmt.Errorf("reading body: %w", readErr)
 		}
-		final := resp.Request.URL
 		remaining -= hops
 
 		next := inScopeRedirect(resp, apex)
 		if next == "" || remaining == 0 {
-			return body, final, nil
+			return body, resp, nil
 		}
 		nextIP, ok := c.resolveHop(ctx, next)
 		if !ok {
-			return body, final, nil // no usable AAAA on the target
+			return body, resp, nil // no usable AAAA on the target
 		}
 		remaining--
 		host, addr = next, nextIP
@@ -181,11 +183,26 @@ func (c *ResourceDiscovery) fetchHTML(ctx context.Context, apex string, ip net.I
 // pageWithheld reports a status that says the site has a page and did not
 // give it to us: it refused the client, throttled it, or failed. That body
 // lists none of the page's hosts, so reading it would claim the page has no
-// external dependencies. A 404 or a redirect off the site is what visitors
-// get too, and stays the page.
+// external dependencies. A 404 is what visitors get too, and stays the page.
 func pageWithheld(status int) bool {
 	return status == http.StatusForbidden || status == http.StatusTooManyRequests ||
 		status >= http.StatusInternalServerError
+}
+
+// offSiteTarget returns the host of a redirect that leaves the site, as the
+// page's whole host set: a visitor needs that host to see anything, and no
+// browser renders the redirect's own body. It is nil for any other response.
+func offSiteTarget(resp *http.Response, domain string) []string {
+	if !isRedirect(resp) {
+		return nil
+	}
+	set := newHostSet()
+	set.add(resp.Header.Get("Location"), resp.Request.URL, domain)
+	return set.hosts
+}
+
+func isRedirect(resp *http.Response) bool {
+	return resp.StatusCode >= 300 && resp.StatusCode < 400
 }
 
 // inScopeRedirect reports the host of a redirect the pinned client could
@@ -194,7 +211,7 @@ func pageWithheld(status int) bool {
 // and port. Everything else — another site, a scheme downgrade, a port
 // change — returns "".
 func inScopeRedirect(resp *http.Response, apex string) string {
-	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+	if !isRedirect(resp) {
 		return ""
 	}
 	loc, err := resp.Location()
