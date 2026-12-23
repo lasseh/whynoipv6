@@ -171,6 +171,8 @@ type Querier interface {
 	DomainConfirmed(ctx context.Context, host string) (DomainConfirmedRow, error)
 	DomainDetailByHost(ctx context.Context, host string) (DomainDetailByHostRow, error)
 	// Operator disable/enable (P2.14; glossary: service/manual lifecycle).
+	// Clearing the lease makes a scan already in flight lose its commit, which
+	// would otherwise write back the disabled = false it read at claim time.
 	DomainDisable(ctx context.Context, arg DomainDisableParams) (int64, error)
 	DomainEnable(ctx context.Context, host string) (int64, error)
 	DomainInsertEntity(ctx context.Context, arg DomainInsertEntityParams) (int64, error)

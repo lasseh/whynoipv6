@@ -5,7 +5,9 @@ package crawler
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/lasseh/whynoipv6/internal/domain"
 	db "github.com/lasseh/whynoipv6/internal/postgres/db"
 	"github.com/lasseh/whynoipv6/internal/postgres/pgtest"
 )
@@ -77,5 +79,32 @@ func TestServiceLifecycleVerbs(t *testing.T) {
 	}
 	if !dueNow {
 		t.Error("re-enabled row must be immediately due")
+	}
+}
+
+// TestDisableOutlivesAnInFlightScan: a scan claimed before the disable must
+// not write its older disabled = false back.
+func TestDisableOutlivesAnInFlightScan(t *testing.T) {
+	pool := pgtest.NewDB(t)
+	ctx := context.Background()
+	snap := claimOne(t, pool)
+
+	manual := db.DisabledReasonManual
+	if n, err := db.New(pool).DomainDisable(ctx, db.DomainDisableParams{Host: snap.Host, Reason: &manual}); err != nil || n != 1 {
+		t.Fatalf("disable: n=%d err=%v", n, err)
+	}
+	res, err := NewCommitter(pool, testCommitCfg()).Commit(ctx, &CommitInput{
+		Snapshot: snap, Obs: stableObs(domain.DimBase, domain.ObsSupported),
+		Details: []byte(`{"results":{}}`), T: time.Now().UTC(),
+	})
+	if err != nil || !res.LeaseLost {
+		t.Fatalf("commit after disable: %+v err=%v, want a lost lease", res, err)
+	}
+	var disabled bool
+	if err := pool.QueryRow(ctx, "SELECT disabled FROM domain WHERE id = $1", snap.ID).Scan(&disabled); err != nil {
+		t.Fatal(err)
+	}
+	if !disabled {
+		t.Error("the in-flight scan re-enabled the domain")
 	}
 }

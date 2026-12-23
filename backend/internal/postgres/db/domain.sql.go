@@ -483,7 +483,8 @@ func (q *Queries) DomainDetailByHost(ctx context.Context, host string) (DomainDe
 const DomainDisable = `-- name: DomainDisable :execrows
 
 UPDATE domain
-SET disabled = true, disabled_reason = $1, disabled_at = now(), updated_at = now()
+SET disabled = true, disabled_reason = $1, disabled_at = now(),
+    claimed_at = NULL, updated_at = now()
 WHERE host = $2 AND NOT disabled
 `
 
@@ -493,6 +494,8 @@ type DomainDisableParams struct {
 }
 
 // Operator disable/enable (P2.14; glossary: service/manual lifecycle).
+// Clearing the lease makes a scan already in flight lose its commit, which
+// would otherwise write back the disabled = false it read at claim time.
 func (q *Queries) DomainDisable(ctx context.Context, arg DomainDisableParams) (int64, error) {
 	result, err := q.db.Exec(ctx, DomainDisable, arg.Reason, arg.Host)
 	if err != nil {

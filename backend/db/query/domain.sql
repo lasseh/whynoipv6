@@ -159,9 +159,12 @@ WHERE NOT d.disabled AND d.rank IS NULL AND d.created_by <> 'live_check'
 
 -- Operator disable/enable (P2.14; glossary: service/manual lifecycle).
 
+-- Clearing the lease makes a scan already in flight lose its commit, which
+-- would otherwise write back the disabled = false it read at claim time.
 -- name: DomainDisable :execrows
 UPDATE domain
-SET disabled = true, disabled_reason = @reason, disabled_at = now(), updated_at = now()
+SET disabled = true, disabled_reason = @reason, disabled_at = now(),
+    claimed_at = NULL, updated_at = now()
 WHERE host = @host AND NOT disabled;
 
 -- name: DomainEnable :execrows

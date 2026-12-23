@@ -344,6 +344,7 @@ Properties the implementer must preserve:
 - The sweep is idempotent (pure set-based UPDATEs); re-running it in the same day is a no-op.
 - Campaign-membership removals and live-check expiry are picked up within 24h, which satisfies the 30-day/7-day windows with margin.
 - **Race with in-flight commits is tolerated by design:** a §5 commit whose claim snapshot predates the sweep can overwrite `disabled`/`next_check_at` set by S3/S5 (the fenced UPDATE writes back the snapshot's lifecycle columns). The row is then re-delisted by the next day's sweep — S4's "never move an existing mark" makes the grace clock monotonic, so the self-heal never extends the grace. No locking is added for this.
+- `v6ctl disable` clears `claimed_at`, so a scan already in flight loses its lease and cannot write `disabled = false` back (2026-12-23). The sweep's own writes accept that race because the next sweep repairs it; nothing repairs a manual disable.
 - The sweep never touches `dead`, `service`, or `manual` rows (S2 filters on `'delisted'`; S3–S5 filter `NOT disabled`), and never resets confirmed state.
 
 ## 9. The daily tick — canonical step order
