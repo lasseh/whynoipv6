@@ -1,6 +1,10 @@
 package checker
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 // TestSanitizeText pins the property the commit path depends on: no C0
 // control byte survives into a Detail field. The NUL cases are the reason
@@ -59,5 +63,23 @@ func TestSanitizeTexts(t *testing.T) {
 	}
 	if in[1] != "www.hero.no\x00" {
 		t.Errorf("input mutated: in[1] = %q", in[1])
+	}
+}
+
+// TestSanitizeTextClips: the result is bounded and stays valid UTF-8, also
+// when the bound falls inside a rune or the input is not UTF-8 at all.
+func TestSanitizeTextClips(t *testing.T) {
+	for name, in := range map[string]string{
+		"ascii":        strings.Repeat("a", 3*maxRemoteText),
+		"split rune":   "a" + strings.Repeat("é", maxRemoteText),
+		"invalid utf8": strings.Repeat("\xff", 3*maxRemoteText),
+	} {
+		got := sanitizeText(in)
+		if len(got) > maxRemoteText || len(got) < maxRemoteText-utf8.UTFMax || !utf8.ValidString(got) {
+			t.Errorf("%s: %d bytes, valid=%t, want about %d valid ones", name, len(got), utf8.ValidString(got), maxRemoteText)
+		}
+	}
+	if txt := strings.Repeat("a", 255); sanitizeText(txt) != txt {
+		t.Error("a full TXT character-string was clipped")
 	}
 }

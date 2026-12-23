@@ -9,6 +9,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
+	"fmt"
+	"log/slog"
 	"math"
 	"math/big"
 	"net"
@@ -640,5 +643,53 @@ func TestResponseParityDefersOnATimeout(t *testing.T) {
 func TestProbeBoundsTheHandshake(t *testing.T) {
 	if tr := (probe{port: "443"}).transport(net.IPv6loopback, "example.com", probeOptions{TLS: true}); tr.TLSHandshakeTimeout <= 0 {
 		t.Error("the probe transport has no TLSHandshakeTimeout")
+	}
+}
+
+// TestScanResultIsBounded: what a scan stores does not grow with the headers
+// a site sends, on the success path or in an error that quotes them.
+func TestScanResultIsBounded(t *testing.T) {
+	filler := strings.Repeat("\xff", 40<<10)
+	for name, handler := range map[string]http.HandlerFunc{
+		"large headers": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Server", filler)
+			w.Header().Set("Content-Type", filler)
+		},
+		"unparsable redirect": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://example.com/\t"+filler)
+			w.WriteHeader(http.StatusFound)
+		},
+		"headers over the limit": func(w http.ResponseWriter, _ *http.Request) {
+			for i := range 40 {
+				w.Header().Set(fmt.Sprintf("X-Filler-%d", i), filler)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port, roots := dualStackTLSServer(t, handler)
+			d := loopbackDialer(t, newZone(t,
+				"example.com. 3600 IN AAAA ::1",
+				"example.com. 3600 IN A 127.0.0.1"))
+			seam := newScriptAAAA()
+			seam.ans["example.com"] = AAAAAnswer{IPs: []net.IP{net.IPv6loopback}, Rcode: RcodeNoError}
+
+			r := &Runner{dialer: d, logger: slog.New(slog.DiscardHandler)}
+			r.Register(NewDNSAAAABase(seam))
+			r.Register(&HTTPSIPv6{dialer: d, port: port, rootCAs: roots})
+			r.Register(&ResponseParity{dialer: d, port: port, rootCAs: roots})
+			r.Register(&ResourceDiscovery{dialer: d, port: port, rootCAs: roots})
+			r.Register(&LatencyIPv4{dialer: d, port: port, rootCAs: roots})
+			r.Register(&LatencyIPv6{dialer: d, port: port, rootCAs: roots})
+
+			res := r.Run(context.Background(), "example.com", KindApex)
+			raw, err := json.Marshal(res.Results)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("stored results: %d bytes", len(raw))
+			if len(raw) > 32<<10 {
+				t.Errorf("stored results are %d bytes", len(raw))
+			}
+		})
 	}
 }

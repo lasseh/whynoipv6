@@ -240,18 +240,25 @@ func (r *Runner) runCheck(ctx context.Context, host string, kind Kind, c Checker
 
 	result, err := c.Check(ctx, host, kind)
 	if err != nil {
+		msg := sanitizeText(err.Error())
 		r.logger.Error("check failed",
 			"domain", host,
 			"check", c.Name(),
-			"err", err.Error(),
+			"err", msg,
 			"duration", time.Since(start),
 		)
 		results.Store(c.Name(), Result{
 			Status:  StatusError,
-			Detail:  &CommonDetail{Error: err.Error()},
+			Detail:  &CommonDetail{Error: msg},
 			Latency: time.Since(start),
 		})
 		return
+	}
+	if result.Detail != nil {
+		// Go's network errors quote what the remote sent, so every check's
+		// error text is cleaned here rather than where each one is built.
+		d := result.Detail.common()
+		d.Error = sanitizeText(d.Error)
 	}
 
 	attrs := []any{

@@ -64,6 +64,9 @@ func (p probe) transport(ip net.IP, domain string, o probeOptions) *http.Transpo
 		// net/http runs the handshake on a context detached from the
 		// request, so the request's deadline does not end it.
 		TLSHandshakeTimeout: 10 * time.Second,
+		// The default is 10 MiB. Browsers stop at about this size, so no
+		// site that works in one is cut off here.
+		MaxResponseHeaderBytes: 256 << 10,
 	}
 	if o.TLS {
 		t.TLSClientConfig = &tls.Config{
