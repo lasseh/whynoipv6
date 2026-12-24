@@ -1,6 +1,7 @@
 name: frontend
 
-# Path-filtered: backend-only commits do not touch the bundle. openapi/ is in
+# Path-filtered on pull requests only; every push to main runs both gates, see
+# backend.yml. Backend-only changes do not touch the bundle. openapi/ is in
 # both gates — schema.ts is generated from openapi.yaml and sits in the
 # frontend's tsconfig include, so a contract change must type-check here too.
 on:
@@ -12,11 +13,6 @@ on:
       - '.github/workflows/frontend.yml'
   push:
     branches: [main]
-    paths:
-      - 'frontend/**'
-      - 'openapi/**'
-      - 'Makefile'
-      - '.github/workflows/frontend.yml'
 
 permissions:
   contents: read

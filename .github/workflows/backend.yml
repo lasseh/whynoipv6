@@ -1,6 +1,9 @@
 name: backend
 
-# Path-filtered: a frontend-only commit cannot break the Go build, the schema
+# Path-filtered on pull requests only. On main every push runs both gates: a
+# commit is deployed when its own runs pass, and with a filter a green frontend
+# commit would carry a backend that failed on the commit before it.
+# On a pull request a frontend-only change cannot break the Go build, the schema
 # or the OpenAPI contract, and running the Timescale integration suite for it
 # only buys flake exposure. openapi/ is in both gates — it drives the Go
 # codegen drift check here and the frontend's schema.ts types over there.
@@ -17,15 +20,6 @@ on:
       - 'frontend/package-lock.json'
   push:
     branches: [main]
-    paths:
-      - 'backend/**'
-      - 'openapi/**'
-      - 'Makefile'
-      - '.github/workflows/backend.yml'
-      - 'deploy/**'
-      - 'docs/spec/09-ops.md'
-      - 'frontend/package.json'
-      - 'frontend/package-lock.json'
 
 permissions:
   contents: read
