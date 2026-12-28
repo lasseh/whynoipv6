@@ -114,6 +114,22 @@ func TestCursor(t *testing.T) {
 		}
 	})
 
+	// rejectBadQuery cannot see inside the token, so the seek checks its own text.
+	t.Run("nul_in_seek_text_rejected", func(t *testing.T) {
+		for sortKey, k := range map[string][]any{
+			SortHost:      {"m.example\x00"},
+			SortChangelog: {int64(1), int64(1), "base\x00"},
+		} {
+			c, err := DecodeCursor(EncodeCursor(g, sortKey, fp, k), sortKey, fp, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.SeekTuple(); !errors.Is(err, ErrCursorInvalid) {
+				t.Errorf("%s: err = %v, want ErrCursorInvalid", sortKey, err)
+			}
+		}
+	})
+
 	t.Run("out_of_range_seek_rejected", func(t *testing.T) {
 		tok := EncodeCursor(g, SortRank, fp, []any{int64(4294967297), int64(1)})
 		c, err := DecodeCursor(tok, SortRank, fp, g)

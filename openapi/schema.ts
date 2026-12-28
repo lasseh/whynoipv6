@@ -2590,6 +2590,7 @@ export interface operations {
                     "application/json": components["schemas"]["CampaignList"];
                 };
             };
+            400: components["responses"]["InvalidParameter"];
         };
     };
     listMandates: {

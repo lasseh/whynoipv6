@@ -91,7 +91,7 @@ _Erratum 2026-09-02 (review issue 39): the drain is **30 s**, not 15 s — it wa
 
 ### 1.7 Middleware order (outermost first)
 
-RealIP → RequestID → slog request logger → Recoverer → Timeout(30 s) → CORS → security/content-type headers → per-route Cache-Control (§6.1). No trailing-slash redirection middleware; routes match exactly as written. Logging follows the shared slog conventions (design §11.5; registry of log keys in 09-ops.md).
+RealIP → RequestID → slog request logger → Recoverer → Timeout(30 s) → CORS → security/content-type headers → query-text check (a NUL or invalid UTF-8 in any query value → `400 invalid-parameter`, since 2026-12-28) → per-route Cache-Control (§6.1). No trailing-slash redirection middleware; routes match exactly as written. Logging follows the shared slog conventions (design §11.5; registry of log keys in 09-ops.md).
 
 ### 1.8 Baseline acceptance criteria
 
@@ -221,7 +221,7 @@ The `status` member must equal the HTTP status line. `type` URIs are stable and 
 | `type` (relative to `/problems/`) | HTTP | When |
 |---|---|---|
 | `not-found` | 404 | unknown/uncanonicalizable domain, country, asn, provider, campaign, resource |
-| `invalid-parameter` | 400 | malformed cursor, bad `format`, malformed host on badge, non-JSON `POST /check` field |
+| `invalid-parameter` | 400 | malformed cursor, bad `format`, malformed host on badge, non-JSON `POST /check` field, NUL or invalid UTF-8 in a query value |
 | `validation-error` | 422 | out-of-range/invalid enum filter value (a value not in the enum); adds `errors:[{field,reason}]` |
 | `scope-required` | 422 | a *valid* filter value that needs a companion scope to stay indexed (bare `?flag=`, bare per-dimension `?mx=`); `detail` names the scope params that satisfy it |
 | `rate-limited` | 429 | `POST /check` over quota; adds `retry_after` + `Retry-After` header (§6.3) |

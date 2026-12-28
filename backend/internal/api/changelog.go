@@ -174,7 +174,7 @@ func changelogItem(r *postgres.ChangelogRow) ChangelogItem {
 // latest-50 recent window (OPEN-15: no (scope, ts) index exists).
 func (s *Server) listCountryChangelog(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
-	if len(code) != 2 {
+	if len(code) != 2 || !storableText(code) {
 		NotFound(w, r, "Country not found", "Country codes are two-letter ISO 3166-1 alpha-2.")
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -57,7 +58,8 @@ type Server struct {
 
 // NewRouter builds the chi router with the 07 §1.7 middleware order
 // (outermost first): RealIP → RequestID → slog access log → Recoverer →
-// Timeout(30s) → CORS → security headers. No trailing-slash redirection.
+// Timeout(30s) → CORS → security headers → rejectBadQuery. No trailing-slash
+// redirection.
 func NewRouter(pool *pgxpool.Pool, opts Options) http.Handler { //nolint:gocritic // one-shot config bag at startup; by-value keeps call sites simple
 	s := &Server{pool: pool, q: db.New(pool), opts: opts}
 	s.meta = pgMeta{q: s.q}
@@ -120,6 +122,7 @@ func NewRouter(pool *pgxpool.Pool, opts Options) http.Handler { //nolint:gocriti
 		MaxAge:           300,
 	}).Handler)
 	r.Use(securityHeaders)
+	r.Use(rejectBadQuery)
 	// HEAD is implicit on every GET (§2.6): chi routes only the registered
 	// method, so without this a HEAD lands on the 405 handler below.
 	r.Use(middleware.GetHead)
@@ -279,6 +282,29 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "deny")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// rejectBadQuery turns away query values Postgres cannot take as text — a NUL
+// or invalid UTF-8 (%00, %FF). Bound as an argument they fail with SQLSTATE
+// 22021, which is the client's error and not a 500. Path params have their own
+// failure policies (07 §2.8), so their resolvers check them.
+func rejectBadQuery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, vals := range r.URL.Query() {
+			for _, v := range vals {
+				if !storableText(v) {
+					InvalidParameter(w, r, "query parameters must be valid UTF-8 without NUL bytes")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// storableText reports whether Postgres accepts s as a text value.
+func storableText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
 // accessLog is the small custom slog request logger (09-ops §13); the health

@@ -146,7 +146,7 @@ func (c *Cursor) SeekTuple() (Seek, error) {
 			return s, fmt.Errorf("%w: seek tuple shape", ErrCursorInvalid)
 		}
 		host, ok := c.K[0].(string)
-		if !ok {
+		if !ok || !storableText(host) {
 			return s, fmt.Errorf("%w: seek tuple types", ErrCursorInvalid)
 		}
 		s.Host = host
@@ -157,7 +157,7 @@ func (c *Cursor) SeekTuple() (Seek, error) {
 		ts, ok1 := jsonInt64(c.K[0])
 		id, ok2 := jsonInt64(c.K[1])
 		field, ok3 := c.K[2].(string)
-		if !ok1 || !ok2 || !ok3 {
+		if !ok1 || !ok2 || !ok3 || !storableText(field) {
 			return s, fmt.Errorf("%w: seek tuple types", ErrCursorInvalid)
 		}
 		s.TS, s.ID, s.Field = ts, id, field

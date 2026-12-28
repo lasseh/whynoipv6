@@ -110,7 +110,7 @@ func (s *Server) listCountries(w http.ResponseWriter, r *http.Request) {
 // (path-parameter failure policy, 07 §2.8).
 func (s *Server) countryByPathCode(w http.ResponseWriter, r *http.Request) (db.CountryByCodeRow, bool) {
 	code := chi.URLParam(r, "code")
-	if len(code) != 2 {
+	if len(code) != 2 || !storableText(code) {
 		NotFound(w, r, "Country not found", "Country codes are two-letter ISO 3166-1 alpha-2.")
 		return db.CountryByCodeRow{}, false
 	}
